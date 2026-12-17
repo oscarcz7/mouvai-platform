@@ -36,6 +36,7 @@ export interface GatewayConfig {
   hikUser: string;
   hikPass: string;
   employeePrefix: string;
+  timezone?: string;
   allowlist: AllowlistEntry[];
 }
 
@@ -416,6 +417,13 @@ export function loadConfig(
     );
   }
 
+  const timezone = (env['GATEWAY_TIMEZONE'] || 'America/Guayaquil').trim();
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+  } catch {
+    throw new ConfigError(`GATEWAY_TIMEZONE inválido: "${timezone}".`);
+  }
+
   return {
     apiUrl,
     apiToken,
@@ -444,6 +452,7 @@ export function loadConfig(
     hikUser,
     hikPass,
     employeePrefix,
+    timezone,
     allowlist,
   };
 }

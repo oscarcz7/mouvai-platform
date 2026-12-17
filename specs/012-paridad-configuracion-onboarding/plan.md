@@ -1,0 +1,30 @@
+# Plan técnico · 012-paridad-configuracion-onboarding
+
+- **Motor (`packages/rules`):**
+  - `getLocalDateParts` acepta `weekStart` (`MONDAY`..`SUNDAY`) y `evaluateReservation` respeta `tenant.frequencyWeekStart`.
+  - `calculateParkingOvertime` acepta `rounding: 'CEIL_HOUR' | 'EXACT_MINUTE'`.
+  - R09 (`SHARED`) calcula ocupación simultánea pico mediante barrido de eventos (*sweep line*).
+  - Pruebas unitarias para `frequencyWeekStart`, `rounding`, pico simultáneo `SHARED` y suspensión de unidad.
+- **Esquema Prisma + migración:**
+  - Agregar `suspended_until` (`timestamptz`, nullable) en `units`.
+- **Backend API (`apps/api`):**
+  - Exponer `whatsappPhoneNumberId` en `CreateTenantDto`, `UpdateTenantDto`, `ImportTenantInfoDto` y `TenantsService`.
+  - Exponer `confirmWithCleaningCharge` en `UpsertSettingsDto`, `CatalogService.upsertSettings`, `ImportBuildingConfigDto`, `TenantsService.importConfig` y `TenantsService.cloneTenant`.
+  - Pasar `frequencyWeekStart`, `suspendedUntil` y `ParkingConfig.rounding` desde `ReservationsService`, `VisitsService` y `parking-live.ts`.
+  - Respetar `cancellationPolicy.cleaningFeeHandling` (`NON_REFUNDABLE | REFUNDABLE | CREDIT`) en `ReservationsService.cancel` / `reservation-ledger.ts`.
+  - Agregar `PATCH` para `CleaningCombo`, `Person`, `Occupancy`, `Unit.suspendedUntil` y protección contra borrado de áreas referenciadas por combos/lectores.
+  - Llamar `ConversationContextService.invalidate(tenantId)` desde mutaciones de `TenantsService` y `CatalogService`.
+- **WhatsApp (`apps/api/src/modules/messaging`):**
+  - Usar `tenant.timezone` real en `claude-conversation-agent.ts`, `reservation-tools.ts`, `building-tools.ts` e `inbound-reply.service.ts` (eliminar `-05:00` y `America/Guayaquil` fijos).
+  - Eliminar el límite fijo `30..240 min` y múltiplos de `30` en `reservation-tools.ts`; aceptar múltiples áreas (`amenityCodes`) y `declaredAttendees`.
+  - Aceptar ocupaciones activas con `validTo: null` o `validTo >= now` en `inbound-reply.service.ts`.
+  - Envolver lectura de `tenantSettings` en `propose_cancellation` dentro de `prisma.withTenant`.
+  - Persistir confirmaciones pendientes de reserva/cancelación en `WaConversationState`.
+- **Edge Gateway (`apps/gateway`):**
+  - Soportar `timezone` configurable en `GatewayConfig` y pasarlo a `HikvisionIsapiDevice`; eliminar `'Reserva NOAH'` y defaults hardcoded.
+- **Dashboard (`apps/web`):**
+  - Editor de horarios por día (`all` o `MON..SUN`) en `/dashboard/config` sin destruir horarios por día.
+  - Campos `whatsappPhoneNumberId`, `logoUrl`, `confirmWithCleaningCharge` e importador JSON en `/dashboard/buildings` y `/dashboard/config`.
+  - Acceso de `SUPERADMIN` a `/dashboard/config` y selector de edificio; invitación de administradores desde `/dashboard/users`.
+  - Importación CSV/Excel de catastro en `/dashboard/cadastre` conectada a `preview`/`confirm`, edición de personas y ocupaciones, y suspensión temporal de unidad.
+  - Limpieza de textos/defaults quemados de NOAH y PoC/FakeDevice.

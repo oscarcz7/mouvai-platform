@@ -213,7 +213,7 @@ export class AccessService {
 
     const holderName = reservation.unit
       ? `Depto ${reservation.unit.number}`
-      : reservation.person?.fullName?.slice(0, 28) || 'Reserva NOAH';
+      : reservation.person?.fullName?.slice(0, 28) || 'Reserva';
 
     for (const reader of readers) {
       await tx.gatewayCommand.create({
@@ -403,7 +403,7 @@ export class AccessService {
 
     const holderName = reservation.unit
       ? `Depto ${reservation.unit.number}`
-      : reservation.person?.fullName?.slice(0, 28) || 'Reserva NOAH';
+      : reservation.person?.fullName?.slice(0, 28) || 'Reserva';
 
     for (const reader of readers) {
       await tx.gatewayCommand.create({
@@ -680,7 +680,7 @@ export class AccessService {
 
       const holderName = reservation.unit
         ? `Depto ${reservation.unit.number}`
-        : reservation.person?.fullName?.slice(0, 28) || 'Reserva NOAH';
+        : reservation.person?.fullName?.slice(0, 28) || 'Reserva';
 
       const queued: string[] = [];
       for (const reader of readers) {

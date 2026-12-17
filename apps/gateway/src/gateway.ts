@@ -119,6 +119,7 @@ export const defaultDeviceFactory: DeviceFactory = (reader, config) =>
         port: reader.port,
         credentials: { username: config.hikUser, password: config.hikPass },
         employeePrefix: config.employeePrefix,
+        timezone: config.timezone,
         timeoutMs: config.httpTimeoutMs,
         ...(reader.entry?.tls ? { tls: reader.entry.tls } : {}),
       })

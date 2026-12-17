@@ -324,7 +324,7 @@ export default function AccessControlPage() {
             {readers.length === 0 ? (
               <tr>
                 <td colSpan={5} style={{ color: 'var(--muted-foreground)', padding: '24px' }}>
-                  No hay lectores registrados todavía. Agrega uno aquí (o un lector de prueba para probar con FakeDevice).
+                  No hay lectores registrados todavía. Agrega uno desde el botón superior para vincular áreas comunales.
                 </td>
               </tr>
             ) : (

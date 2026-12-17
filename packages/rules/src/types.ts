@@ -6,6 +6,8 @@ export interface RuleTenantSettings {
   readonly extraGuestDeclaredCents: number;
   readonly generalAdvanceHours: number;
   readonly shortNoticeAdvanceMinutes: number;
+  /** Day on which weekly frequency quotas reset (default: MONDAY). */
+  readonly frequencyWeekStart?: string;
   /**
    * ADR-0008: when true, an area with a cleaning charge is confirmed at once (QR issued) and the
    * charge is posted to the unit account. When false (default), the reservation waits for payment.

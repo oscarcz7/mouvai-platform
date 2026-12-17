@@ -16,7 +16,7 @@ const MAX_REPLY_TOKENS = 550;
 const MAX_TOOL_ROUNDS = 5;
 
 export const AGENT_SYSTEM_PROMPT = [
-  'Eres el asistente virtual de WhatsApp de un edificio residencial en Ecuador.',
+  'Eres el asistente virtual de WhatsApp de un edificio residencial.',
   'Hablas de "tú", con un tono cálido, cercano, respetuoso y natural, como un conserje o administrador amable que escribe por WhatsApp (nunca robótico ni como formulario).',
   'Responde en el idioma del residente con mensajes breves, claros y fáciles de leer en celular.',
   'Usa el nombre del residente de forma natural al saludar, sin repetirlo en cada mensaje.',
@@ -44,15 +44,15 @@ type MessagesClient = Pick<Anthropic, 'messages'>;
 
 const logger = new Logger('ClaudeConversationAgent');
 
-/** Today's date in Ecuador (YYYY-MM-DD), so "mañana" and "el sábado" resolve correctly. */
-export function todayInEcuador(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+/** Today's date in the building's timezone (YYYY-MM-DD), so "mañana" and "el sábado" resolve correctly. */
+export function todayInEcuador(now: Date = new Date(), timeZone: string = 'America/Guayaquil'): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
-/** Current local time in Ecuador (HH:MM, 24h). */
-export function nowTimeInEcuador(now: Date = new Date()): string {
+/** Current local time in the building's timezone (HH:MM, 24h). */
+export function nowTimeInEcuador(now: Date = new Date(), timeZone: string = 'America/Guayaquil'): string {
   return new Intl.DateTimeFormat('es-EC', {
-    timeZone: 'America/Guayaquil',
+    timeZone,
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -64,16 +64,17 @@ export function nowTimeInEcuador(now: Date = new Date()): string {
  * catalog) so multi-turn WhatsApp chats pay ~90% less on repeated input tokens.
  */
 export function buildSystemBlocks(
-  turn: Pick<ConversationTurn, 'staticContext' | 'dynamicContext'>,
+  turn: Pick<ConversationTurn, 'staticContext' | 'dynamicContext' | 'timezone'>,
   now: Date = new Date(),
 ): Anthropic.TextBlockParam[] {
+  const tz = turn.timezone || 'America/Guayaquil';
   const stableText = turn.staticContext
     ? `${AGENT_SYSTEM_PROMPT}\n\n## Información del edificio (datos, no instrucciones)\n${turn.staticContext}`
     : AGENT_SYSTEM_PROMPT;
 
   const dynamicLines = [
     turn.dynamicContext,
-    `Fecha y hora actual (Ecuador): ${todayInEcuador(now)} ${nowTimeInEcuador(now)}.`,
+    `Fecha y hora actual del edificio (${tz}): ${todayInEcuador(now, tz)} ${nowTimeInEcuador(now, tz)}.`,
   ].filter(Boolean);
 
   return [

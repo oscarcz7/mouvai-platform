@@ -424,8 +424,9 @@ model Unit {
   bedrooms        Int      @default(1)
   monthlyFeeCents Int      @default(0) @map("monthly_fee_cents")
   /// true when the admin entered the fee explicitly; false = derived from areaSqm × monthlyFeePerSqmCents.
-  monthlyFeeIsManual Boolean @default(false) @map("monthly_fee_is_manual")
-  isActive        Boolean  @default(true) @map("is_active")
+  monthlyFeeIsManual Boolean   @default(false) @map("monthly_fee_is_manual")
+  suspendedUntil     DateTime? @map("suspended_until") @db.Timestamptz
+  isActive           Boolean   @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
 

@@ -6,6 +6,7 @@ import {
   Get,
   Inject,
   Param,
+  Patch,
   Post,
   Put,
 } from '@nestjs/common';
@@ -16,6 +17,7 @@ import { CatalogService } from './catalog.service.js';
 import {
   CreateCleaningComboDto,
   SetAccessRuleDto,
+  UpdateCleaningComboDto,
   UpsertAmenityDto,
   UpsertParkingDto,
   UpsertSettingsDto,
@@ -109,6 +111,16 @@ export class CatalogController {
     @Body() body: CreateCleaningComboDto,
   ) {
     return this.catalogService.createCleaningCombo(requireTenant(ctx), body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Patch('cleaning-combos/:id')
+  updateCleaningCombo(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+    @Body() body: UpdateCleaningComboDto,
+  ) {
+    return this.catalogService.updateCleaningCombo(requireTenant(ctx), id, body);
   }
 
   @Roles('SUPERADMIN', 'ADMIN')

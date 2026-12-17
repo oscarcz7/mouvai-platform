@@ -67,6 +67,11 @@ export class CreateTenantDto {
   @IsTimeZone()
   timezone?: string;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  whatsappPhoneNumberId?: string | null;
+
   @IsOptionalNotNull()
   @IsObject()
   contacts?: Record<string, unknown>;
@@ -110,6 +115,11 @@ export class UpdateTenantDto {
   @IsString()
   @IsTimeZone()
   timezone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  whatsappPhoneNumberId?: string | null;
 
   @IsOptionalNotNull()
   @IsObject()
@@ -172,6 +182,11 @@ export class ImportTenantInfoDto {
   @IsString()
   @IsTimeZone()
   timezone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  whatsappPhoneNumberId?: string | null;
 
   @IsOptional()
   @IsObject()

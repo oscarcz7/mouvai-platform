@@ -20,9 +20,44 @@ const ROLES: Array<{ key: AccessRuleDto['occupancyRole']; label: string }> = [
   { key: 'OWNER_RESIDENT', label: 'Propietario' },
   { key: 'LONG_TERM_TENANT', label: 'Arrendatario fijo' },
   { key: 'OWNER_LANDLORD', label: 'Arrendador' },
-  { key: 'AIRBNB_HOST', label: 'Anfitrión Airbnb' },
-  { key: 'AIRBNB_GUEST', label: 'Huésped Airbnb' },
+  { key: 'AIRBNB_HOST', label: 'Anfitrión renta corta' },
+  { key: 'AIRBNB_GUEST', label: 'Huésped renta corta' },
 ];
+
+const SCHEDULE_DAYS: Array<{ key: string; fullKey: string; label: string }> = [
+  { key: 'MON', fullKey: 'MONDAY', label: 'Lunes' },
+  { key: 'TUE', fullKey: 'TUESDAY', label: 'Martes' },
+  { key: 'WED', fullKey: 'WEDNESDAY', label: 'Miércoles' },
+  { key: 'THU', fullKey: 'THURSDAY', label: 'Jueves' },
+  { key: 'FRI', fullKey: 'FRIDAY', label: 'Viernes' },
+  { key: 'SAT', fullKey: 'SATURDAY', label: 'Sábado' },
+  { key: 'SUN', fullKey: 'SUNDAY', label: 'Domingo' },
+];
+
+type ScheduleMode = 'NONE' | 'ALL' | 'PER_DAY';
+type DayScheduleMap = Record<string, { enabled: boolean; open: string; close: string }>;
+
+function emptyDaySchedules(): DayScheduleMap {
+  return Object.fromEntries(
+    SCHEDULE_DAYS.map((d) => [d.key, { enabled: false, open: '08:00', close: '22:00' }]),
+  );
+}
+
+function summarizeSchedule(schedule: AmenityDto['schedule']): string {
+  if (!schedule) return 'Sin límite';
+  if (schedule.all) return `${schedule.all.open}–${schedule.all.close}`;
+  const active = SCHEDULE_DAYS.filter((d) => schedule[d.key] || schedule[d.fullKey]);
+  if (active.length === 0) return 'Sin límite';
+  if (active.length <= 2) {
+    return active
+      .map((d) => {
+        const w = (schedule[d.key] ?? schedule[d.fullKey])!;
+        return `${d.label.slice(0, 3)} ${w.open}–${w.close}`;
+      })
+      .join(' · ');
+  }
+  return `Por día (${active.length} días)`;
+}
 
 const PERIOD_LABELS: Record<'DAY' | 'WEEK' | 'MONTH', string> = {
   DAY: 'día',
@@ -66,6 +101,7 @@ export default function BuildingConfigPage() {
   const [shortNotice, setShortNotice] = useState('');
   const [weekStart, setWeekStart] = useState('MONDAY');
   const [feeDueDay, setFeeDueDay] = useState('');
+  const [confirmWithCleaning, setConfirmWithCleaning] = useState(false);
   const [cancelMinHours, setCancelMinHours] = useState('');
   const [cancelCleaning, setCancelCleaning] = useState<'NON_REFUNDABLE' | 'REFUNDABLE' | 'CREDIT'>('NON_REFUNDABLE');
 
@@ -82,9 +118,10 @@ export default function BuildingConfigPage() {
   const [amDuration, setAmDuration] = useState('');
   const [amMode, setAmMode] = useState<AmenityDto['mode']>('SHARED');
   const [amAdvance, setAmAdvance] = useState<AmenityDto['advancePolicy']>('SHORT_NOTICE_ALLOWED');
-  const [amHasSchedule, setAmHasSchedule] = useState(true);
+  const [amScheduleMode, setAmScheduleMode] = useState<ScheduleMode>('ALL');
   const [amOpen, setAmOpen] = useState('08:00');
   const [amClose, setAmClose] = useState('22:00');
+  const [amDaySchedules, setAmDaySchedules] = useState<DayScheduleMap>(() => emptyDaySchedules());
   const [amFreqPeriod, setAmFreqPeriod] = useState<'NONE' | 'DAY' | 'WEEK' | 'MONTH'>('WEEK');
   const [amFreqMax, setAmFreqMax] = useState('');
   const [amGuestQuota, setAmGuestQuota] = useState(true);
@@ -99,6 +136,7 @@ export default function BuildingConfigPage() {
   const [utGuests, setUtGuests] = useState('');
 
   const [comboDrawer, setComboDrawer] = useState(false);
+  const [editingCombo, setEditingCombo] = useState<CleaningComboDto | null>(null);
   const [comboAmenityIds, setComboAmenityIds] = useState<string[]>([]);
   const [comboFeeDollars, setComboFeeDollars] = useState('');
 
@@ -118,6 +156,7 @@ export default function BuildingConfigPage() {
     setShortNotice(s ? String(s.shortNoticeAdvanceMinutes) : '');
     setWeekStart(s?.frequencyWeekStart || 'MONDAY');
     setFeeDueDay(s?.monthlyFeeDueDay !== undefined ? String(s.monthlyFeeDueDay) : '');
+    setConfirmWithCleaning(Boolean(s?.confirmWithCleaningCharge));
     setCancelMinHours(
       s?.cancellationPolicy?.minHoursBefore !== undefined ? String(s.cancellationPolicy.minHoursBefore) : '',
     );
@@ -187,6 +226,7 @@ export default function BuildingConfigPage() {
         shortNoticeAdvanceMinutes: Number(shortNotice),
         frequencyWeekStart: weekStart,
         monthlyFeeDueDay: Number(feeDueDay),
+        confirmWithCleaningCharge: confirmWithCleaning,
         cancellationPolicy:
           cancelMinHours === ''
             ? null
@@ -233,9 +273,10 @@ export default function BuildingConfigPage() {
     setAmDuration('');
     setAmMode('SHARED');
     setAmAdvance('SHORT_NOTICE_ALLOWED');
-    setAmHasSchedule(true);
-    setAmOpen('');
-    setAmClose('');
+    setAmScheduleMode('ALL');
+    setAmOpen('08:00');
+    setAmClose('22:00');
+    setAmDaySchedules(emptyDaySchedules());
     setAmFreqPeriod('NONE');
     setAmFreqMax('');
     setAmGuestQuota(true);
@@ -252,10 +293,27 @@ export default function BuildingConfigPage() {
     setAmDuration(String(a.maxDurationMinutes));
     setAmMode(a.mode);
     setAmAdvance(a.advancePolicy);
-    const sched = a.schedule?.all;
-    setAmHasSchedule(Boolean(sched));
-    setAmOpen(sched?.open ?? '');
-    setAmClose(sched?.close ?? '');
+    if (!a.schedule) {
+      setAmScheduleMode('NONE');
+      setAmOpen('08:00');
+      setAmClose('22:00');
+      setAmDaySchedules(emptyDaySchedules());
+    } else if (a.schedule.all) {
+      setAmScheduleMode('ALL');
+      setAmOpen(a.schedule.all.open);
+      setAmClose(a.schedule.all.close);
+      setAmDaySchedules(emptyDaySchedules());
+    } else {
+      setAmScheduleMode('PER_DAY');
+      setAmOpen('08:00');
+      setAmClose('22:00');
+      const nextDays = emptyDaySchedules();
+      for (const d of SCHEDULE_DAYS) {
+        const w = a.schedule[d.key] ?? a.schedule[d.fullKey];
+        if (w) nextDays[d.key] = { enabled: true, open: w.open, close: w.close };
+      }
+      setAmDaySchedules(nextDays);
+    }
     setAmFreqPeriod(a.frequency ? a.frequency.period : 'NONE');
     setAmFreqMax(a.frequency ? String(a.frequency.max) : '');
     setAmGuestQuota(a.appliesGuestQuota);
@@ -271,6 +329,20 @@ export default function BuildingConfigPage() {
     setBusy(true);
     setFeedback(null);
     try {
+      let schedulePayload: AmenityDto['schedule'] = null;
+      if (amScheduleMode === 'ALL') {
+        schedulePayload = { all: { open: amOpen, close: amClose } };
+      } else if (amScheduleMode === 'PER_DAY') {
+        const perDay: Record<string, { open: string; close: string }> = {};
+        for (const d of SCHEDULE_DAYS) {
+          const entry = amDaySchedules[d.key];
+          if (entry?.enabled) {
+            perDay[d.key] = { open: entry.open, close: entry.close };
+          }
+        }
+        schedulePayload = Object.keys(perDay).length > 0 ? perDay : null;
+      }
+
       await catalogApi.upsertAmenity(token, tenantId, {
         code: amCode.trim().toUpperCase(),
         name: amName.trim(),
@@ -278,7 +350,7 @@ export default function BuildingConfigPage() {
         maxDurationMinutes: Number(amDuration),
         mode: amMode,
         advancePolicy: amAdvance,
-        schedule: amHasSchedule ? { all: { open: amOpen, close: amClose } } : null,
+        schedule: schedulePayload,
         frequency: amFreqPeriod === 'NONE' ? null : { period: amFreqPeriod, max: Number(amFreqMax) },
         appliesGuestQuota: amGuestQuota,
         requiresDeposit: amRequiresDeposit,
@@ -359,22 +431,30 @@ export default function BuildingConfigPage() {
     }
   }
 
-  async function handleCreateCombo(e: FormEvent) {
+  async function handleSaveCombo(e: FormEvent) {
     e.preventDefault();
     if (!tenantId || !canEdit) return;
     setBusy(true);
     setFeedback(null);
     try {
-      await catalogApi.createCombo(token, tenantId, {
-        amenityIds: comboAmenityIds,
-        feeCents: dollarsToCents(comboFeeDollars),
-      });
+      if (editingCombo) {
+        await catalogApi.updateCombo(token, tenantId, editingCombo.id, {
+          feeCents: dollarsToCents(comboFeeDollars),
+        });
+        setFeedback({ type: 'ok', text: 'Tarifa del combo actualizada.' });
+      } else {
+        await catalogApi.createCombo(token, tenantId, {
+          amenityIds: comboAmenityIds,
+          feeCents: dollarsToCents(comboFeeDollars),
+        });
+        setFeedback({ type: 'ok', text: 'Combo de limpieza creado.' });
+      }
       setComboDrawer(false);
+      setEditingCombo(null);
       setComboAmenityIds([]);
-      setFeedback({ type: 'ok', text: 'Combo de limpieza creado.' });
       await reloadLists();
     } catch (err) {
-      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al crear combo.' });
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al guardar combo.' });
     } finally {
       setBusy(false);
     }
@@ -532,6 +612,11 @@ export default function BuildingConfigPage() {
                 searchPlaceholder="Buscar día..."
                 options={[
                   { value: 'MONDAY', label: 'Lunes' },
+                  { value: 'TUESDAY', label: 'Martes' },
+                  { value: 'WEDNESDAY', label: 'Miércoles' },
+                  { value: 'THURSDAY', label: 'Jueves' },
+                  { value: 'FRIDAY', label: 'Viernes' },
+                  { value: 'SATURDAY', label: 'Sábado' },
                   { value: 'SUNDAY', label: 'Domingo' },
                 ]}
               />
@@ -562,6 +647,17 @@ export default function BuildingConfigPage() {
               />
             </label>
           </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', paddingTop: '4px' }}>
+            <input
+              type="checkbox"
+              disabled={!canEdit}
+              checked={confirmWithCleaning}
+              onChange={(e) => setConfirmWithCleaning(e.target.checked)}
+            />
+            <span>
+              <strong>Confirmar reservas con limpieza de inmediato (cuenta por pagar)</strong> — emite el QR al reservar y registra la limpieza como saldo pendiente de la unidad (ADR-0008). Si está desactivado, la reserva espera aprobación del comprobante antes de confirmarse.
+            </span>
+          </label>
           {canEdit && (
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="submit" disabled={busy || !ready} className="h-btn-dark">
@@ -598,7 +694,7 @@ export default function BuildingConfigPage() {
                   </td>
                   <td>{a.capacity} pers.</td>
                   <td>{a.maxDurationMinutes / 60} h</td>
-                  <td>{a.schedule?.all ? `${a.schedule.all.open}–${a.schedule.all.close}` : 'Sin límite'}</td>
+                  <td>{summarizeSchedule(a.schedule)}</td>
                   <td>{a.frequency ? `${a.frequency.max}/${PERIOD_LABELS[a.frequency.period]}` : 'Libre'}</td>
                   <td>
                     {(() => {
@@ -717,9 +813,23 @@ export default function BuildingConfigPage() {
                   <Money cents={c.feeCents} />
                 </strong>
                 {canEdit && (
-                  <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeleteCombo(c.id)}>
-                    <Trash2 size={12} /> Eliminar
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="h-btn-outline h-btn-sm"
+                      onClick={() => {
+                        setEditingCombo(c);
+                        setComboAmenityIds(c.amenityIds);
+                        setComboFeeDollars(centsToDollars(c.feeCents));
+                        setComboDrawer(true);
+                      }}
+                    >
+                      <Pencil size={12} /> Editar tarifa
+                    </button>
+                    <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeleteCombo(c.id)}>
+                      <Trash2 size={12} /> Eliminar
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -820,19 +930,34 @@ export default function BuildingConfigPage() {
                 onChange={(val) => setAmAdvance(val as AmenityDto['advancePolicy'])}
                 searchPlaceholder="Buscar política..."
                 options={[
-                  { value: 'SHORT_NOTICE_ALLOWED', label: 'Aviso corto (1 h)' },
-                  { value: 'GENERAL', label: 'General (24 h)' },
+                  {
+                    value: 'SHORT_NOTICE_ALLOWED',
+                    label: `Aviso corto (${settings ? `${settings.shortNoticeAdvanceMinutes} min` : 'configurado'})`,
+                  },
+                  {
+                    value: 'GENERAL',
+                    label: `General (${settings ? `${settings.generalAdvanceHours} h` : 'configurado'})`,
+                  },
                 ]}
               />
             </label>
           </div>
 
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', display: 'grid', gap: '10px' }}>
-            <label style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <input type="checkbox" checked={amHasSchedule} onChange={(e) => setAmHasSchedule(e.target.checked)} />
-              Restringir horario de apertura/cierre
+            <label className="h-field">
+              Horario de funcionamiento
+              <SearchableSelect
+                value={amScheduleMode}
+                onChange={(val) => setAmScheduleMode(val as ScheduleMode)}
+                searchPlaceholder="Seleccionar..."
+                options={[
+                  { value: 'ALL', label: 'Mismo horario todos los días' },
+                  { value: 'PER_DAY', label: 'Horario diferenciado por día' },
+                  { value: 'NONE', label: 'Sin restricción de horario (24 h)' },
+                ]}
+              />
             </label>
-            {amHasSchedule && (
+            {amScheduleMode === 'ALL' && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <label className="h-field">
                   Apertura
@@ -842,6 +967,56 @@ export default function BuildingConfigPage() {
                   Cierre
                   <input type="time" required value={amClose} onChange={(e) => setAmClose(e.target.value)} className="h-input" />
                 </label>
+              </div>
+            )}
+            {amScheduleMode === 'PER_DAY' && (
+              <div style={{ display: 'grid', gap: '8px', padding: '10px', borderRadius: '10px', border: '1px solid var(--border)' }}>
+                {SCHEDULE_DAYS.map((d) => {
+                  const slot = amDaySchedules[d.key] ?? { enabled: false, open: '08:00', close: '22:00' };
+                  return (
+                    <div key={d.key} style={{ display: 'grid', gridTemplateColumns: '110px 1fr 1fr', gap: '8px', alignItems: 'center' }}>
+                      <label style={{ fontSize: '12.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <input
+                          type="checkbox"
+                          checked={slot.enabled}
+                          onChange={(e) =>
+                            setAmDaySchedules((prev) => ({
+                              ...prev,
+                              [d.key]: { ...slot, enabled: e.target.checked },
+                            }))
+                          }
+                        />
+                        {d.label}
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!slot.enabled}
+                        required={slot.enabled}
+                        value={slot.open}
+                        onChange={(e) =>
+                          setAmDaySchedules((prev) => ({
+                            ...prev,
+                            [d.key]: { ...slot, open: e.target.value },
+                          }))
+                        }
+                        className="h-input"
+                      />
+                      <input
+                        type="time"
+                        disabled={!slot.enabled}
+                        required={slot.enabled}
+                        value={slot.close}
+                        onChange={(e) =>
+                          setAmDaySchedules((prev) => ({
+                            ...prev,
+                            [d.key]: { ...slot, close: e.target.value },
+                          }))
+                        }
+                        className="h-input"
+                      />
+                    </div>
+                  );
+                })}
               </div>
             )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -884,7 +1059,7 @@ export default function BuildingConfigPage() {
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <input type="checkbox" checked={amHasReader} onChange={(e) => setAmHasReader(e.target.checked)} />
-              Tiene lector QR / control de acceso Hikvision
+              Tiene lector QR / control de acceso
             </label>
           </div>
 
@@ -936,41 +1111,61 @@ export default function BuildingConfigPage() {
 
       <HabitatDrawer
         open={comboDrawer}
-        title="Nuevo combo de limpieza"
-        subtitle="Selecciona 2 o más áreas con tarifa de limpieza y define el precio combinado."
-        onClose={() => setComboDrawer(false)}
+        title={editingCombo ? 'Editar tarifa de combo' : 'Nuevo combo de limpieza'}
+        subtitle={
+          editingCombo
+            ? 'Actualiza la tarifa combinada para este conjunto de áreas.'
+            : 'Selecciona 2 o más áreas con tarifa de limpieza y define el precio combinado.'
+        }
+        onClose={() => {
+          setComboDrawer(false);
+          setEditingCombo(null);
+        }}
         width={440}
       >
-        <form onSubmit={handleCreateCombo} style={{ display: 'grid', gap: '14px' }}>
-          <div style={{ display: 'grid', gap: '8px' }}>
-            {paidAmenities.map((a) => {
-              const checked = comboAmenityIds.includes(a.id);
-              return (
-                <label key={a.id} style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setComboAmenityIds((prev) =>
-                        checked ? prev.filter((id) => id !== a.id) : [...prev, a.id],
-                      )
-                    }
-                  />
-                  {a.name} (<Money cents={a.cleaningFeeCents} />)
-                </label>
-              );
-            })}
-          </div>
+        <form onSubmit={handleSaveCombo} style={{ display: 'grid', gap: '14px' }}>
+          {!editingCombo ? (
+            <div style={{ display: 'grid', gap: '8px' }}>
+              {paidAmenities.map((a) => {
+                const checked = comboAmenityIds.includes(a.id);
+                return (
+                  <label key={a.id} style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setComboAmenityIds((prev) =>
+                          checked ? prev.filter((id) => id !== a.id) : [...prev, a.id],
+                        )
+                      }
+                    />
+                    {a.name} (<Money cents={a.cleaningFeeCents} />)
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ fontSize: '13.5px', fontWeight: 600 }}>
+              {editingCombo.amenityIds.map((id) => amenityNameById.get(id) ?? id).join(' + ')}
+            </div>
+          )}
           <label className="h-field">
             Tarifa total del combo (USD)
             <input type="number" step="0.01" min="1" required value={comboFeeDollars} onChange={(e) => setComboFeeDollars(e.target.value)} className="h-input" />
           </label>
           <div className="h-drawer-footer">
-            <button type="button" className="h-btn-outline" onClick={() => setComboDrawer(false)}>
+            <button
+              type="button"
+              className="h-btn-outline"
+              onClick={() => {
+                setComboDrawer(false);
+                setEditingCombo(null);
+              }}
+            >
               Cancelar
             </button>
-            <button type="submit" disabled={busy || comboAmenityIds.length < 2} className="h-btn-dark">
-              {busy ? 'Guardando...' : 'Crear combo'}
+            <button type="submit" disabled={busy || (!editingCombo && comboAmenityIds.length < 2)} className="h-btn-dark">
+              {busy ? 'Guardando...' : editingCombo ? 'Guardar tarifa' : 'Crear combo'}
             </button>
           </div>
         </form>

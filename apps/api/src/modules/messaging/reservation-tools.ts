@@ -1,15 +1,14 @@
 import { DomainError, type TenantContext } from '@noah/domain';
+import { zonedLocalToUtc } from '@noah/rules';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { ReservationsService } from '../reservations/reservations.service.js';
 import type { ConversationTools, DirectOutboundMessage, InteractiveButtonOption, ToolDefinition } from './conversation-agent.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
 
-/** Ecuador has no DST; the building's timezone is fixed at UTC-5 for the PoC. */
-const LOCAL_OFFSET = '-05:00';
+const DEFAULT_TIMEZONE = 'America/Guayaquil';
 const PENDING_TTL_MS = 15 * 60_000;
-const MIN_DURATION = 30;
-const MAX_DURATION = 240;
+const MAX_SLOT_MINUTES = 24 * 60;
 
 export interface Resident {
   tenantId: string;
@@ -18,17 +17,19 @@ export interface Resident {
   personId: string;
   unitId: string;
   fullName: string;
+  timezone?: string;
 }
 
 interface PendingBooking {
-  amenityId: string;
+  amenityIds: string[];
   amenityName: string;
   startsAt: string;
   endsAt: string;
+  declaredAttendees: number;
   /** Inbound message id that produced the proposal: confirmation must come in a later message. */
   proposedInTurn: string;
   createdAt: number;
-  /** Cleaning charge in cents, shown before the yes and posted to the unit account on confirmation. */
+  /** Cleaning/extra charge in cents, shown before the yes and posted to the unit account on confirmation. */
   totalCents: number;
 }
 
@@ -124,31 +125,39 @@ export const RESERVATION_TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'check_availability',
     description:
-      'Consulta si un área común está libre en una fecha y horario. No reserva nada. Usa fecha YYYY-MM-DD y hora de inicio HH:MM en hora de Ecuador.',
+      'Consulta si una o más áreas comunes están libres en una fecha y horario. No reserva nada. Usa fecha YYYY-MM-DD y hora de inicio HH:MM en hora local del edificio.',
     input_schema: {
       type: 'object',
       properties: {
         amenity_code: { type: 'string', description: 'Código del área, por ejemplo GYM o COWORKING.' },
+        amenity_codes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Opcional: lista de códigos de áreas cuando el residente solicita un combo.',
+        },
         date: { type: 'string', description: 'Fecha YYYY-MM-DD.' },
         start_time: { type: 'string', description: 'Hora de inicio HH:MM (24 h).' },
-        duration_minutes: { type: 'integer', description: `Duración en minutos, entre ${MIN_DURATION} y ${MAX_DURATION}, múltiplo de 30.` },
+        duration_minutes: { type: 'integer', description: 'Duración en minutos (debe respetar el máximo del área).' },
+        declared_attendees: { type: 'integer', description: 'Número total de asistentes (opcional, por defecto 1).' },
       },
-      required: ['amenity_code', 'date', 'start_time', 'duration_minutes'],
+      required: ['date', 'start_time', 'duration_minutes'],
     },
   },
   {
     name: 'propose_booking',
     description:
-      'Prepara una reserva para que el residente la confirme. Verifica disponibilidad pero NO reserva. Úsala cuando el residente pide reservar; luego pídele que responda sí o no.',
+      'Prepara una reserva (de una o más áreas en combo) para que el residente la confirme. Verifica disponibilidad y reglas pero NO reserva. Úsala cuando el residente pide reservar; luego pídele que confirme.',
     input_schema: {
       type: 'object',
       properties: {
         amenity_code: { type: 'string' },
+        amenity_codes: { type: 'array', items: { type: 'string' } },
         date: { type: 'string' },
         start_time: { type: 'string' },
         duration_minutes: { type: 'integer' },
+        declared_attendees: { type: 'integer' },
       },
-      required: ['amenity_code', 'date', 'start_time', 'duration_minutes'],
+      required: ['date', 'start_time', 'duration_minutes'],
     },
   },
   {
@@ -160,34 +169,69 @@ export const RESERVATION_TOOL_DEFINITIONS: ToolDefinition[] = [
 ];
 
 interface SlotInput {
-  amenity_code: string;
+  amenity_codes: string[];
   date: string;
   start_time: string;
   duration_minutes: number;
+  declared_attendees: number;
 }
 
-function parseSlot(input: unknown, now: Date): { ok: true; slot: SlotInput; startsAt: string; endsAt: string } | { ok: false; message: string } {
-  const i = input as Partial<SlotInput> | null;
-  if (!i || typeof i.amenity_code !== 'string' || !i.amenity_code.trim()) {
+function parseSlot(
+  input: unknown,
+  now: Date,
+  timezone: string,
+): { ok: true; slot: SlotInput; startsAt: string; endsAt: string } | { ok: false; message: string } {
+  const i = input as {
+    amenity_code?: unknown;
+    amenity_codes?: unknown;
+    date?: unknown;
+    start_time?: unknown;
+    duration_minutes?: unknown;
+    declared_attendees?: unknown;
+  } | null;
+
+  const codesRaw: string[] = [];
+  if (Array.isArray(i?.amenity_codes)) {
+    for (const c of i.amenity_codes) {
+      if (typeof c === 'string' && c.trim()) codesRaw.push(c.trim().toUpperCase());
+    }
+  }
+  if (typeof i?.amenity_code === 'string' && i.amenity_code.trim()) {
+    codesRaw.push(i.amenity_code.trim().toUpperCase());
+  }
+  const amenityCodes = Array.from(new Set(codesRaw));
+  if (amenityCodes.length === 0) {
     return { ok: false, message: 'Falta el área (amenity_code).' };
   }
-  if (typeof i.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(i.date)) {
+  if (typeof i?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(i.date)) {
     return { ok: false, message: 'La fecha debe tener formato YYYY-MM-DD.' };
   }
-  if (typeof i.start_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(i.start_time)) {
+  if (typeof i?.start_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(i.start_time)) {
     return { ok: false, message: 'La hora debe tener formato HH:MM.' };
   }
   const dur = i.duration_minutes;
-  if (typeof dur !== 'number' || !Number.isInteger(dur) || dur < MIN_DURATION || dur > MAX_DURATION || dur % 30 !== 0) {
-    return { ok: false, message: `La duración debe ser múltiplo de 30 entre ${MIN_DURATION} y ${MAX_DURATION} minutos.` };
+  if (typeof dur !== 'number' || !Number.isInteger(dur) || dur <= 0 || dur > MAX_SLOT_MINUTES) {
+    return { ok: false, message: 'La duración debe ser un número entero de minutos mayor a 0.' };
   }
-  const start = new Date(`${i.date}T${i.start_time}:00${LOCAL_OFFSET}`);
+  const attendeesRaw = i.declared_attendees;
+  const declaredAttendees =
+    attendeesRaw === undefined || attendeesRaw === null ? 1 : Number(attendeesRaw);
+  if (!Number.isInteger(declaredAttendees) || declaredAttendees < 1) {
+    return { ok: false, message: 'El número de asistentes debe ser al menos 1.' };
+  }
+  const start = zonedLocalToUtc(i.date, i.start_time, timezone);
   if (Number.isNaN(start.getTime())) return { ok: false, message: 'La fecha u hora no es válida.' };
   if (start.getTime() <= now.getTime()) return { ok: false, message: 'Ese horario ya pasó. Indica otra fecha u hora.' };
   const end = new Date(start.getTime() + dur * 60_000);
   return {
     ok: true,
-    slot: { amenity_code: i.amenity_code.trim().toUpperCase(), date: i.date, start_time: i.start_time, duration_minutes: dur },
+    slot: {
+      amenity_codes: amenityCodes,
+      date: i.date,
+      start_time: i.start_time,
+      duration_minutes: dur,
+      declared_attendees: declaredAttendees,
+    },
     startsAt: start.toISOString(),
     endsAt: end.toISOString(),
   };
@@ -216,14 +260,14 @@ export function formatBankAccounts(accounts: unknown): string {
   return `Cuentas del edificio: ${lines.filter(Boolean).join(' | ')}.`;
 }
 
-function formatTime(date: Date): string {
-  return new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+function formatTime(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('es-EC', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
 }
 
-/** "miércoles 2 de diciembre, 18:00 a 19:00" in Ecuador time. */
-function formatWhen(startsAt: string, endsAt: string): string {
-  const day = new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', weekday: 'long', day: 'numeric', month: 'long' });
-  const hour = new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', hour12: false });
+/** "miércoles 2 de diciembre, 18:00 a 19:00" in the building's local time. */
+function formatWhen(startsAt: string, endsAt: string, timeZone: string): string {
+  const day = new Intl.DateTimeFormat('es-EC', { timeZone, weekday: 'long', day: 'numeric', month: 'long' });
+  const hour = new Intl.DateTimeFormat('es-EC', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false });
   const start = new Date(startsAt);
   return `${day.format(start)}, ${hour.format(start)} a ${hour.format(new Date(endsAt))}`;
 }
@@ -238,18 +282,25 @@ function formatSlot(slot: SlotInput, amenityName: string): string {
  */
 export function createReservationTools(deps: ReservationToolDeps, resident: Resident, turnId: string): ConversationTools {
   const now = () => (deps.now ? deps.now() : new Date());
+  const timeZone = resident.timezone || DEFAULT_TIMEZONE;
   const ctx: TenantContext = { tenantId: resident.tenantId, actorType: 'PERSON', actorId: resident.personId, channel: 'WHATSAPP' };
   const firstName = resident.fullName.trim().split(/\s+/)[0] || '';
   let directOutbound: DirectOutboundMessage | null = null;
   let replyButtons: InteractiveButtonOption[] | null = null;
 
-  async function findAmenity(code: string): Promise<{ id: string; name: string } | null> {
+  async function findAmenities(codes: string[]): Promise<{ found: Array<{ id: string; name: string }>; missing: string[] }> {
     return deps.prisma.withTenant(ctx, async (tx) => {
-      const amenity = await tx.amenity.findFirst({
-        where: { tenantId: resident.tenantId, code },
-        select: { id: true, name: true },
-      });
-      return amenity ?? null;
+      const found: Array<{ id: string; name: string }> = [];
+      const missing: string[] = [];
+      for (const code of codes) {
+        const amenity = await tx.amenity.findFirst({
+          where: { tenantId: resident.tenantId, code },
+          select: { id: true, name: true },
+        });
+        if (amenity) found.push(amenity);
+        else missing.push(code);
+      }
+      return { found, missing };
     });
   }
 
@@ -257,15 +308,15 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     slot: SlotInput,
     startsAt: string,
     endsAt: string,
-    amenityId: string,
+    amenityIds: string[],
   ): Promise<{ problem: string | null; totalCents: number }> {
     const result = await deps.reservations.simulate(ctx, {
       unitId: resident.unitId,
       personId: resident.personId,
-      amenityIds: [amenityId],
+      amenityIds,
       startsAt,
       endsAt,
-      declaredAttendees: 1,
+      declaredAttendees: slot.declared_attendees,
     }, now());
     if (!result.ok) return { problem: result.message, totalCents: 0 };
     return { problem: null, totalCents: result.totalCents };
@@ -283,31 +334,40 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
 
   async function run(name: string, input: unknown): Promise<string> {
     if (name === 'check_availability') {
-      const parsed = parseSlot(input, now());
+      const parsed = parseSlot(input, now(), timeZone);
       if (!parsed.ok) return parsed.message;
-      const amenity = await findAmenity(parsed.slot.amenity_code);
-      if (!amenity) return `No existe el área ${parsed.slot.amenity_code}.`;
-      const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
-      return problem ?? `Disponible: ${formatSlot(parsed.slot, amenity.name)}.${costLine(totalCents)}`;
+      const { found, missing } = await findAmenities(parsed.slot.amenity_codes);
+      if (missing.length > 0) return `No existe el área ${missing.join(', ')}.`;
+      const amenityName = found.map((a) => a.name).join(' + ');
+      const { problem, totalCents } = await checkSlot(
+        parsed.slot,
+        parsed.startsAt,
+        parsed.endsAt,
+        found.map((a) => a.id),
+      );
+      return problem ?? `Disponible: ${formatSlot(parsed.slot, amenityName)}.${costLine(totalCents)}`;
     }
 
     if (name === 'propose_booking') {
-      const parsed = parseSlot(input, now());
+      const parsed = parseSlot(input, now(), timeZone);
       if (!parsed.ok) return parsed.message;
-      const amenity = await findAmenity(parsed.slot.amenity_code);
-      if (!amenity) return `No existe el área ${parsed.slot.amenity_code}.`;
-      const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
+      const { found, missing } = await findAmenities(parsed.slot.amenity_codes);
+      if (missing.length > 0) return `No existe el área ${missing.join(', ')}.`;
+      const amenityIds = found.map((a) => a.id);
+      const amenityName = found.map((a) => a.name).join(' + ');
+      const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenityIds);
       if (problem) return problem;
       deps.pending.set(resident.tenantId, resident.waId, {
-        amenityId: amenity.id,
-        amenityName: amenity.name,
+        amenityIds,
+        amenityName,
         startsAt: parsed.startsAt,
         endsAt: parsed.endsAt,
+        declaredAttendees: parsed.slot.declared_attendees,
         proposedInTurn: turnId,
         createdAt: Date.now(),
         totalCents,
       });
-      return `Propuesta lista: ${formatSlot(parsed.slot, amenity.name)}.${costLine(totalCents)} Pide al residente que responda sí para confirmar. No está reservado todavía.`;
+      return `Propuesta lista: ${formatSlot(parsed.slot, amenityName)}.${costLine(totalCents)} Pide al residente que responda sí para confirmar. No está reservado todavía.`;
     }
 
     if (name === 'confirm_booking') {
@@ -321,10 +381,10 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         created = await deps.reservations.create(ctx, {
           unitId: resident.unitId,
           personId: resident.personId,
-          amenityIds: [pending.amenityId],
+          amenityIds: pending.amenityIds,
           startsAt: pending.startsAt,
           endsAt: pending.endsAt,
-          declaredAttendees: 1,
+          declaredAttendees: pending.declaredAttendees,
           idempotencyKey: `wa-confirm-${turnId}`,
         }, now());
       } catch (err) {
@@ -343,14 +403,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
           where: { id: resident.tenantId },
           select: { bankAccounts: true },
         });
-        const deadline = created.holdExpiresAt ? ` Plazo: ${formatTime(created.holdExpiresAt)} (hora de Ecuador).` : '';
+        const deadline = created.holdExpiresAt ? ` Plazo: ${formatTime(created.holdExpiresAt, timeZone)}.` : '';
         return (
-          `Reserva pendiente de pago: ${pending.amenityName}, ${formatWhen(pending.startsAt, pending.endsAt)}. ` +
+          `Reserva pendiente de pago: ${pending.amenityName}, ${formatWhen(pending.startsAt, pending.endsAt, timeZone)}. ` +
           `Debes pagar ${usd(pending.totalCents)}. ${formatBankAccounts(tenant?.bankAccounts)}${deadline} ` +
           'Envía aquí la foto del comprobante para registrarlo.'
         );
       }
-      const when = formatWhen(pending.startsAt, pending.endsAt);
+      const when = formatWhen(pending.startsAt, pending.endsAt, timeZone);
       const note = await paymentNote(pending.totalCents);
       // The reservation already exists: from here on, failures degrade to text and never fail the job.
       let passUrl: string | undefined;
@@ -383,7 +443,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const rows = await listUpcoming();
       if (rows.length === 0) return 'No tiene reservas próximas.';
       return rows
-        .map((r) => `- ${r.amenityName}, ${formatWhen(r.startsAt.toISOString(), r.endsAt.toISOString())} (${r.status === 'CONFIRMED' ? 'confirmada' : 'pendiente de pago'}) ref=${r.id}`)
+        .map((r) => `- ${r.amenityName}, ${formatWhen(r.startsAt.toISOString(), r.endsAt.toISOString(), timeZone)} (${r.status === 'CONFIRMED' ? 'confirmada' : 'pendiente de pago'}) ref=${r.id}`)
         .join('\n');
     }
 
@@ -393,16 +453,20 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const row = await findOwnReservation(ref);
       if (!row) return 'No encontré esa reserva entre las del residente.';
       if (row.startsAt.getTime() <= now().getTime()) return 'Esa reserva ya ocurrió y no se puede cancelar.';
-      const policy = await deps.prisma.tenantSettings.findUnique({
-        where: { tenantId: resident.tenantId },
-        select: { cancellationPolicy: true },
-      });
+      const policy = await deps.prisma.withTenant(ctx, (tx) =>
+        tx.tenantSettings?.findUnique
+          ? tx.tenantSettings.findUnique({
+              where: { tenantId: resident.tenantId },
+              select: { cancellationPolicy: true },
+            })
+          : Promise.resolve(null),
+      );
       const minHours = (policy?.cancellationPolicy as { minHoursBefore?: unknown } | null)?.minHoursBefore;
       const hoursLeft = (row.startsAt.getTime() - now().getTime()) / 3_600_000;
       if (typeof minHours === 'number' && minHours > 0 && hoursLeft < minHours) {
         return `Las reservas solo pueden cancelarse con al menos ${minHours} horas de anticipación. Informa al residente que administración puede revisar el caso.`;
       }
-      const label = `${row.amenityName}, ${formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString())}`;
+      const label = `${row.amenityName}, ${formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString(), timeZone)}`;
       deps.pending.setCancel(resident.tenantId, resident.waId, {
         reservationId: row.id,
         label,
@@ -418,7 +482,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const row = await findOwnReservation(ref);
       if (!row) return 'No encontré esa reserva entre las del residente.';
       if (row.status !== 'CONFIRMED') return 'Solo se puede reenviar el pase de una reserva confirmada.';
-      await sendPass(row.id, row.amenityName, formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString()));
+      await sendPass(row.id, row.amenityName, formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString(), timeZone));
       return `Pase reenviado por WhatsApp: ${row.amenityName}.`;
     }
 

@@ -64,6 +64,14 @@ function formatJsonSummary(value: unknown): string {
   return entries.join(' | ');
 }
 
+const contextInstances = new Set<ConversationContextService>();
+
+export function invalidateTenantConversationContext(tenantId: string): void {
+  for (const instance of contextInstances) {
+    instance.invalidate(tenantId);
+  }
+}
+
 /**
  * Builds the two prompt context layers:
  * 1. `staticContext`: building identity, office hours, contacts and amenity catalog.
@@ -74,7 +82,9 @@ function formatJsonSummary(value: unknown): string {
 export class ConversationContextService {
   private readonly cache = new Map<string, CachedStaticContext>();
 
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {
+    contextInstances.add(this);
+  }
 
   async getStaticContext(tenantId: string, nowMs: number = Date.now()): Promise<string> {
     const cached = this.cache.get(tenantId);

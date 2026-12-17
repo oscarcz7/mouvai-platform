@@ -19,6 +19,8 @@ export interface TenantSettingsDto {
   frequencyWeekStart: string;
   /** Day of month (1-31, clamped to the month's last day) on which generated monthly fees are due. */
   monthlyFeeDueDay: number;
+  /** ADR-0008: when true, cleaning-fee bookings confirm immediately and post a payable balance. */
+  confirmWithCleaningCharge?: boolean;
   cancellationPolicy?: CancellationPolicyDto | null;
 }
 
@@ -144,6 +146,8 @@ export const catalogApi = {
     catalogFetch<CleaningComboDto[]>('/catalog/cleaning-combos', token, tenantId),
   createCombo: (token: string, tenantId: string, body: { amenityIds: string[]; feeCents: number }) =>
     catalogFetch<CleaningComboDto>('/catalog/cleaning-combos', token, tenantId, { method: 'POST', body }),
+  updateCombo: (token: string, tenantId: string, id: string, body: { feeCents: number }) =>
+    catalogFetch<CleaningComboDto>(`/catalog/cleaning-combos/${id}`, token, tenantId, { method: 'PATCH', body }),
   deleteCombo: (token: string, tenantId: string, id: string) =>
     catalogFetch<{ deleted: boolean }>(`/catalog/cleaning-combos/${id}`, token, tenantId, { method: 'DELETE' }),
   getParking: (token: string, tenantId: string) =>

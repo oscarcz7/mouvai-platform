@@ -25,10 +25,17 @@ function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError
   const amenity = { id: 'a-gym', name: 'Gimnasio' };
   const prisma = {
     tenant: { findUnique: async () => ({ bankAccounts: opts.bankAccounts ?? null }) },
-    tenantSettings: { findUnique: async () => ({ cancellationPolicy: opts.policy ?? null }) },
     withTenant: async (_ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
       fn({
-        amenity: { findFirst: async ({ where }: { where: { code: string } }) => (where.code === 'GYM' ? amenity : null) },
+        tenantSettings: { findUnique: async () => ({ cancellationPolicy: opts.policy ?? null }) },
+        amenity: {
+          findFirst: async ({ where }: { where: { code: string } }) =>
+            where.code === 'GYM'
+              ? amenity
+              : where.code === 'BBQ'
+                ? { id: 'a-bbq', name: 'Zona BBQ' }
+                : null,
+        },
         reservation: {
           findMany: async () => opts.upcoming ?? [],
           findFirst: async () => opts.owned ?? null,
@@ -100,8 +107,26 @@ describe('reservation tools', () => {
     const tools = toolsFor(f, 'm1');
     expect(await tools.run('check_availability', { ...slot, date: '15/01/2099' })).toMatch(/YYYY-MM-DD/);
     expect(await tools.run('check_availability', { ...slot, start_time: '25:00' })).toMatch(/HH:MM/);
-    expect(await tools.run('check_availability', { ...slot, duration_minutes: 45 })).toMatch(/múltiplo de 30/);
+    expect(await tools.run('check_availability', { ...slot, duration_minutes: 0 })).toMatch(/mayor a 0/);
+    expect(await tools.run('check_availability', { ...slot, duration_minutes: 360 })).toMatch(/Disponible: Gimnasio/);
     expect(await tools.run('check_availability', { ...slot, amenity_code: 'NOPE' })).toMatch(/No existe el área/);
+  });
+
+  it('supports combos (amenity_codes) and declared_attendees without hardcoding 1', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', {
+      amenity_codes: ['gym', 'bbq'],
+      date: FUTURE_DATE,
+      start_time: '18:00',
+      duration_minutes: 360,
+      declared_attendees: 10,
+    });
+    const out = await toolsFor(f, 'm2').run('confirm_booking', {});
+    expect(out).toMatch(/Reserva confirmada/);
+    expect(f.created[0]).toMatchObject({
+      amenityIds: ['a-gym', 'a-bbq'],
+      declaredAttendees: 10,
+    });
   });
 
   it('refuses dates in the past', async () => {
@@ -158,7 +183,7 @@ describe('reservation tools', () => {
 
   it('a proposal expires after 15 minutes', async () => {
     const store = new PendingBookingStore();
-    store.set('t1', 'w1', { amenityId: 'a', amenityName: 'A', startsAt: '', endsAt: '', proposedInTurn: 'm1', createdAt: 0, totalCents: 0 });
+    store.set('t1', 'w1', { amenityIds: ['a'], amenityName: 'A', startsAt: '', endsAt: '', declaredAttendees: 1, proposedInTurn: 'm1', createdAt: 0, totalCents: 0 });
     expect(store.get('t1', 'w1', 14 * 60_000)).toBeDefined();
     expect(store.get('t1', 'w1', 16 * 60_000)).toBeUndefined();
   });

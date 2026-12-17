@@ -133,7 +133,7 @@ export class HikvisionIsapiDevice implements AccessControlDevice {
     const userPayload = {
       UserInfo: {
         employeeNo: c.employeeNo,
-        name: (c.name ?? 'Reserva NOAH').slice(0, 32),
+        name: (c.name ?? 'Reserva').slice(0, 32),
         userType: 'normal',
         Valid: {
           enable: true,

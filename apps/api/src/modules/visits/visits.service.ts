@@ -224,6 +224,7 @@ export class VisitsService {
           const calc = calculateParkingOvertime(visit.checkInAt, now, {
             freeMinutes: config.freeMinutes,
             overtimeFeeCentsPerHour: config.overtimeFeeCentsPerHour,
+            rounding: config.rounding,
           });
           overtimeCents = calc.feeCents;
           if (overtimeCents > 0) {

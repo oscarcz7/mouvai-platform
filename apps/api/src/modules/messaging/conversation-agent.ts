@@ -56,6 +56,8 @@ export interface ConversationTurn {
   staticContext?: string;
   /** Turn-level context (resident name, unit, role, current local date & time). Not cached. */
   dynamicContext?: string;
+  /** Building IANA timezone (defaults to America/Guayaquil when omitted). */
+  timezone?: string;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional, type OnApplicationBootstrap } from '@nestjs/common';
 import { generateUuidV7, type TenantContext } from '@noah/domain';
+import { getLocalDateParts, zonedLocalToUtc } from '@noah/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';
@@ -86,7 +87,7 @@ export class InboundReplyService implements OnApplicationBootstrap {
 
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: job.tenantId },
-      select: { whatsappPhoneNumberId: true },
+      select: { whatsappPhoneNumberId: true, timezone: true },
     });
     const inbound = await this.prisma.withTenant(ctx, async (tx) => {
       const rows = await tx.$queryRaw<
@@ -127,7 +128,8 @@ export class InboundReplyService implements OnApplicationBootstrap {
     }
 
     const phoneNumberId = tenant.whatsappPhoneNumberId;
-    const resident = await this.findResident(job.tenantId, inbound.from_wa_id, phoneNumberId);
+    const timezone = tenant.timezone || 'America/Guayaquil';
+    const resident = await this.findResident(job.tenantId, inbound.from_wa_id, phoneNumberId, timezone);
 
     const outcome = await this.replyFor(
       job,
@@ -185,12 +187,19 @@ export class InboundReplyService implements OnApplicationBootstrap {
 
   /** Monthly outbound count for Meta's 1,000 free customer-service replies quota monitoring. */
   async getMonthlyOutboundCount(tenantId: string): Promise<number> {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { timezone: true },
+    });
+    const tz = tenant?.timezone || 'America/Guayaquil';
+    const localNow = getLocalDateParts(new Date(), tz);
+    const monthStartUtc = zonedLocalToUtc(`${localNow.monthKey}-01`, '00:00', tz);
     const ctx: TenantContext = { tenantId, actorType: 'SYSTEM', actorId: 'quota-check', channel: 'SYSTEM' };
     const rows = await this.prisma.withTenant(ctx, (tx) =>
       tx.$queryRaw<Array<{ count: bigint | number }>>`
         SELECT COUNT(*) AS count FROM wa_messages
         WHERE direction = 'OUTBOUND'
-          AND received_at >= date_trunc('month', now() AT TIME ZONE 'America/Guayaquil') AT TIME ZONE 'America/Guayaquil'
+          AND received_at >= ${monthStartUtc}
       `,
     );
     return Number(rows[0]?.count ?? 0);
@@ -288,6 +297,7 @@ export class InboundReplyService implements OnApplicationBootstrap {
       text: inbound.body_text,
       tools,
       history,
+      ...(resident.timezone ? { timezone: resident.timezone } : {}),
       ...(staticContext ? { staticContext } : {}),
       ...(dynamicContext ? { dynamicContext } : {}),
     });
@@ -319,7 +329,13 @@ export class InboundReplyService implements OnApplicationBootstrap {
   }
 
   /** Looks the sender up by phone (stored as E.164 with "+") within the building; null if not a resident. */
-  private async findResident(tenantId: string, waId: string, phoneNumberId: string): Promise<ResidentProfile | null> {
+  private async findResident(
+    tenantId: string,
+    waId: string,
+    phoneNumberId: string,
+    timezone: string = 'America/Guayaquil',
+  ): Promise<ResidentProfile | null> {
+    const now = new Date();
     const ctx: TenantContext = { tenantId, actorType: 'PERSON', actorId: 'whatsapp', channel: 'WHATSAPP' };
     const person = await this.prisma.withTenant(ctx, (tx) =>
       tx.person.findFirst({
@@ -328,7 +344,11 @@ export class InboundReplyService implements OnApplicationBootstrap {
           id: true,
           fullName: true,
           occupancies: {
-            where: { validTo: null },
+            where: {
+              validFrom: { lte: now },
+              OR: [{ validTo: null }, { validTo: { gt: now } }],
+            },
+            orderBy: { validFrom: 'desc' },
             select: {
               unitId: true,
               role: true,
@@ -345,6 +365,7 @@ export class InboundReplyService implements OnApplicationBootstrap {
       tenantId,
       waId,
       phoneNumberId,
+      timezone,
       personId: person.id,
       unitId: occupancy.unitId,
       fullName: person.fullName,

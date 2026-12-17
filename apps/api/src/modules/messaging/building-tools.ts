@@ -1,4 +1,5 @@
 import { DomainError, type TenantContext } from '@noah/domain';
+import { zonedLocalToUtc } from '@noah/rules';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { BillingService } from '../billing/billing.service.js';
@@ -30,7 +31,7 @@ const CONFIRM_CANCEL_BUTTONS: InteractiveButtonOption[] = [
   { id: CANCEL_BUTTON_ID, title: 'Cancelar' },
 ];
 
-const LOCAL_OFFSET = '-05:00';
+const DEFAULT_TIMEZONE = 'America/Guayaquil';
 
 export interface BuildingToolDeps {
   prisma: PrismaService;
@@ -281,7 +282,8 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         return 'La fecha debe ser YYYY-MM-DD y la hora HH:MM.';
       }
-      const expectedAt = new Date(`${date}T${time}:00${LOCAL_OFFSET}`);
+      const timeZone = resident.timezone || DEFAULT_TIMEZONE;
+      const expectedAt = zonedLocalToUtc(date, time, timeZone);
       if (Number.isNaN(expectedAt.getTime())) return 'Fecha u hora inválida.';
 
       await deps.state.setPending(
@@ -317,11 +319,12 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
         }),
       );
       if (visits.length === 0) return 'No hay visitas registradas para tu unidad.';
+      const timeZone = resident.timezone || DEFAULT_TIMEZONE;
       return visits
         .map((v) => {
           const state = v.checkOutAt ? 'salió' : v.checkInAt ? 'en el edificio' : 'programada';
           const when = new Intl.DateTimeFormat('es-EC', {
-            timeZone: 'America/Guayaquil',
+            timeZone,
             day: 'numeric',
             month: 'short',
             hour: '2-digit',

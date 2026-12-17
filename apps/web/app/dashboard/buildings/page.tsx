@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Building2, Copy, Pencil, Plus, Trash2, UserCheck } from 'lucide-react';
+import { Building2, Copy, Pencil, Plus, Trash2, Upload, UserCheck } from 'lucide-react';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { authApi, type StaffProfile } from '../../../lib/api/auth';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -30,6 +30,8 @@ interface TenantDto {
   code: string;
   name: string;
   ruc: string | null;
+  logoUrl?: string | null;
+  whatsappPhoneNumberId?: string | null;
   timezone: string;
   contacts: {
     administrator?: { company?: string; contactName?: string; phone?: string; email?: string } | null;
@@ -49,7 +51,7 @@ export default function BuildingsPage() {
   const [tenants, setTenants] = useState<TenantDto[]>([]);
   const [adminUsers, setAdminUsers] = useState<StaffProfile[]>([]);
   const [selectedAdminIds, setSelectedAdminIds] = useState<string[]>([]);
-  const [drawer, setDrawer] = useState<'none' | 'create' | 'edit' | 'clone'>('none');
+  const [drawer, setDrawer] = useState<'none' | 'create' | 'edit' | 'clone' | 'import'>('none');
   const [editing, setEditing] = useState<TenantDto | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -57,6 +59,8 @@ export default function BuildingsPage() {
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [ruc, setRuc] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [whatsappPhoneNumberId, setWhatsappPhoneNumberId] = useState('');
   const [timezone, setTimezone] = useState('America/Guayaquil');
   const [adminCompany, setAdminCompany] = useState('');
   const [adminContact, setAdminContact] = useState('');
@@ -64,18 +68,19 @@ export default function BuildingsPage() {
   const [adminEmail, setAdminEmail] = useState('');
   const [secCompany, setSecCompany] = useState('');
   const [secWhatsapp, setSecWhatsapp] = useState('');
-  const [inPersonDays, setInPersonDays] = useState('MON-FRI');
-  const [inPersonOpen, setInPersonOpen] = useState('15:00');
-  const [inPersonClose, setInPersonClose] = useState('17:00');
-  const [waDays, setWaDays] = useState('MON-FRI');
-  const [waOpen, setWaOpen] = useState('09:00');
-  const [waClose, setWaClose] = useState('17:00');
-  const [weekends, setWeekends] = useState('Solo emergencias por WhatsApp');
+  const [inPersonDays, setInPersonDays] = useState('');
+  const [inPersonOpen, setInPersonOpen] = useState('');
+  const [inPersonClose, setInPersonClose] = useState('');
+  const [waDays, setWaDays] = useState('');
+  const [waOpen, setWaOpen] = useState('');
+  const [waClose, setWaClose] = useState('');
+  const [weekends, setWeekends] = useState('');
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([{ ...EMPTY_BANK }]);
 
   const [cloneSourceId, setCloneSourceId] = useState('');
   const [cloneCode, setCloneCode] = useState('');
   const [cloneName, setCloneName] = useState('');
+  const [importJsonText, setImportJsonText] = useState('');
 
   const isSuperAdmin = me.role === 'SUPERADMIN';
   const canEdit = me.role === 'SUPERADMIN' || me.role === 'ADMIN';
@@ -98,6 +103,8 @@ export default function BuildingsPage() {
     setCode('');
     setName('');
     setRuc('');
+    setLogoUrl('');
+    setWhatsappPhoneNumberId('');
     setTimezone('America/Guayaquil');
     setAdminCompany('');
     setAdminContact('');
@@ -105,13 +112,13 @@ export default function BuildingsPage() {
     setAdminEmail('');
     setSecCompany('');
     setSecWhatsapp('');
-    setInPersonDays('MON-FRI');
-    setInPersonOpen('15:00');
-    setInPersonClose('17:00');
-    setWaDays('MON-FRI');
-    setWaOpen('09:00');
-    setWaClose('17:00');
-    setWeekends('Solo emergencias por WhatsApp');
+    setInPersonDays('');
+    setInPersonOpen('');
+    setInPersonClose('');
+    setWaDays('');
+    setWaOpen('');
+    setWaClose('');
+    setWeekends('');
     setBankAccounts([{ ...EMPTY_BANK }]);
     setSelectedAdminIds([]);
     setDrawer('create');
@@ -122,6 +129,8 @@ export default function BuildingsPage() {
     setCode(t.code);
     setName(t.name);
     setRuc(t.ruc ?? '');
+    setLogoUrl(t.logoUrl ?? '');
+    setWhatsappPhoneNumberId(t.whatsappPhoneNumberId ?? '');
     setTimezone(t.timezone || 'America/Guayaquil');
     setAdminCompany(t.contacts?.administrator?.company ?? '');
     setAdminContact(t.contacts?.administrator?.contactName ?? '');
@@ -129,13 +138,13 @@ export default function BuildingsPage() {
     setAdminEmail(t.contacts?.administrator?.email ?? '');
     setSecCompany(t.contacts?.security?.company ?? '');
     setSecWhatsapp(t.contacts?.security?.whatsapp ?? '');
-    setInPersonDays(t.officeHours?.inPerson?.days ?? 'MON-FRI');
-    setInPersonOpen(t.officeHours?.inPerson?.open ?? '15:00');
-    setInPersonClose(t.officeHours?.inPerson?.close ?? '17:00');
-    setWaDays(t.officeHours?.phoneWhatsapp?.days ?? 'MON-FRI');
-    setWaOpen(t.officeHours?.phoneWhatsapp?.open ?? '09:00');
-    setWaClose(t.officeHours?.phoneWhatsapp?.close ?? '17:00');
-    setWeekends(t.officeHours?.weekends ?? 'Solo emergencias por WhatsApp');
+    setInPersonDays(t.officeHours?.inPerson?.days ?? '');
+    setInPersonOpen(t.officeHours?.inPerson?.open ?? '');
+    setInPersonClose(t.officeHours?.inPerson?.close ?? '');
+    setWaDays(t.officeHours?.phoneWhatsapp?.days ?? '');
+    setWaOpen(t.officeHours?.phoneWhatsapp?.open ?? '');
+    setWaClose(t.officeHours?.phoneWhatsapp?.close ?? '');
+    setWeekends(t.officeHours?.weekends ?? '');
     setBankAccounts(
       t.bankAccounts && t.bankAccounts.length > 0
         ? t.bankAccounts.map((b) => ({
@@ -191,6 +200,8 @@ export default function BuildingsPage() {
       ...(drawer === 'create' ? { code: code.trim().toLowerCase() } : {}),
       name: name.trim(),
       ruc: ruc.trim() || undefined,
+      logoUrl: logoUrl.trim() || undefined,
+      whatsappPhoneNumberId: whatsappPhoneNumberId.trim() || null,
       timezone,
       contacts: {
         administrator: {
@@ -237,6 +248,32 @@ export default function BuildingsPage() {
       await load();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al guardar edificio.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleImportJson(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const parsed = JSON.parse(importJsonText) as Record<string, unknown>;
+      const result = await apiFetch<{ tenantId: string; code: string; name: string }>('/tenants/import-config', {
+        method: 'POST',
+        body: parsed,
+      });
+      await refreshMe();
+      setTenantId(result.tenantId);
+      setDrawer('none');
+      setImportJsonText('');
+      setFeedback({ type: 'ok', text: `Configuración de "${result.name}" importada y aplicada.` });
+      await load();
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'JSON inválido o error al importar configuración.',
+      });
     } finally {
       setBusy(false);
     }
@@ -291,6 +328,16 @@ export default function BuildingsPage() {
         actions={
           isSuperAdmin && (
             <>
+              <button
+                type="button"
+                className="h-btn-outline"
+                onClick={() => {
+                  setImportJsonText('');
+                  setDrawer('import');
+                }}
+              >
+                <Upload size={14} /> Importar JSON
+              </button>
               {tenants.length > 0 && (
                 <button
                   type="button"
@@ -349,6 +396,7 @@ export default function BuildingsPage() {
                   </div>
                   <div style={{ fontSize: '12.5px', color: 'var(--muted-foreground)', marginTop: '4px' }}>
                     RUC: {t.ruc || 'Sin registrar'} · Zona horaria: {t.timezone}
+                    {t.whatsappPhoneNumberId ? ` · WhatsApp ID: ${t.whatsappPhoneNumberId}` : ''}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -466,7 +514,15 @@ export default function BuildingsPage() {
             </label>
             <label className="h-field">
               Zona horaria
-              <input required value={timezone} onChange={(e) => setTimezone(e.target.value)} className="h-input" />
+              <input required value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="America/Guayaquil" className="h-input" />
+            </label>
+            <label className="h-field">
+              WhatsApp Phone Number ID (Meta)
+              <input value={whatsappPhoneNumberId} onChange={(e) => setWhatsappPhoneNumberId(e.target.value)} placeholder="ej. 1477735932087005" className="h-input" />
+            </label>
+            <label className="h-field">
+              URL del logotipo (opcional)
+              <input type="url" value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://..." className="h-input" />
             </label>
           </div>
 
@@ -734,6 +790,50 @@ export default function BuildingsPage() {
             </button>
             <button type="submit" disabled={busy} className="h-btn-dark">
               {busy ? 'Clonando...' : 'Clonar edificio'}
+            </button>
+          </div>
+        </form>
+      </HabitatDrawer>
+
+      <HabitatDrawer
+        open={drawer === 'import'}
+        title="Importar configuración de edificio (JSON)"
+        subtitle="Carga o pega una plantilla JSON completa (edificio, parámetros, tipologías, áreas, combos y parqueadero)."
+        onClose={() => setDrawer('none')}
+        width={540}
+      >
+        <form onSubmit={handleImportJson} style={{ display: 'grid', gap: '14px' }}>
+          <label className="h-field">
+            Cargar archivo .json
+            <input
+              type="file"
+              accept=".json,application/json"
+              className="h-input"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                void file.text().then((txt) => setImportJsonText(txt));
+              }}
+            />
+          </label>
+          <label className="h-field">
+            Contenido JSON
+            <textarea
+              required
+              rows={12}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder='{"tenant": {"code": "nuevo-edificio", "name": "..."}, "settings": {...}, ...}'
+              className="h-input"
+              style={{ fontFamily: 'monospace', fontSize: '12px' }}
+            />
+          </label>
+          <div className="h-drawer-footer">
+            <button type="button" className="h-btn-outline" onClick={() => setDrawer('none')}>
+              Cancelar
+            </button>
+            <button type="submit" disabled={busy || !importJsonText.trim()} className="h-btn-dark">
+              {busy ? 'Importando...' : 'Importar edificio'}
             </button>
           </div>
         </form>

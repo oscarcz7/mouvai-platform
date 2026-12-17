@@ -73,26 +73,42 @@ export async function ensureCleaningCharge(
 }
 
 /**
- * Cancellation of a reservation whose cleaning charge was never paid (ADR-0008): the posted
- * CLEANING amount is reversed. Once any payment is recorded against the reservation, the charge
- * is kept, because cleaning is non-refundable (C03). Returns the reversed amount in cents.
+ * Handles the reservation's CLEANING ledger charge on cancellation according to the tenant's
+ * `cancellationPolicy.cleaningFeeHandling` (`NON_REFUNDABLE` | `REFUNDABLE` | `CREDIT`):
+ * - If no payment was recorded against the reservation (ADR-0008), an unpaid CLEANING charge is
+ *   always reversed.
+ * - Once paid: `NON_REFUNDABLE` keeps the charge; `REFUNDABLE` or `CREDIT` reverses it so the
+ *   unit account reflects the credit/refund.
+ * Returns the reversed amount in cents.
  */
 export async function reverseUnpaidCleaningCharge(
   tx: Tx,
-  params: { tenantId: string; unitId: string; reservationId: string; now: Date },
+  params: {
+    tenantId: string;
+    unitId: string;
+    reservationId: string;
+    now: Date;
+    cleaningFeeHandling?: string;
+  },
 ): Promise<number> {
   const reference = reservationLedgerRef(params.reservationId);
   const paid = await tx.ledgerEntry.findFirst({
     where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'PAYMENT' },
     select: { id: true },
   });
-  if (paid) return 0;
+  const handling = params.cleaningFeeHandling ?? 'NON_REFUNDABLE';
+  if (paid && handling === 'NON_REFUNDABLE') return 0;
   const posted = await tx.ledgerEntry.aggregate({
     where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'CLEANING' },
     _sum: { amountCents: true },
   });
   const outstanding = posted._sum.amountCents ?? 0;
   if (outstanding <= 0) return 0;
+  const description = !paid
+    ? 'Reverso de limpieza: reserva cancelada antes de pagar'
+    : handling === 'CREDIT'
+      ? 'Crédito a favor por limpieza (reserva cancelada)'
+      : 'Devolución de limpieza por cancelación';
   await tx.ledgerEntry.create({
     data: {
       id: generateUuidV7(params.now.getTime()),
@@ -100,7 +116,7 @@ export async function reverseUnpaidCleaningCharge(
       unitId: params.unitId,
       type: 'CLEANING',
       amountCents: -outstanding,
-      description: 'Reverso de limpieza: reserva cancelada antes de pagar',
+      description,
       reference,
     },
   });

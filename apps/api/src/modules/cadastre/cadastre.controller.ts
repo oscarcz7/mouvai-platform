@@ -18,6 +18,8 @@ import {
   CreatePersonDto,
   CreateUnitDto,
   ImportRowsDto,
+  UpdateOccupancyDto,
+  UpdatePersonDto,
   UpdateUnitDto,
 } from './dto/cadastre.dto.js';
 
@@ -88,6 +90,16 @@ export class CadastreController {
   }
 
   @Roles('SUPERADMIN', 'ADMIN')
+  @Patch('persons/:id')
+  updatePerson(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+    @Body() body: UpdatePersonDto,
+  ) {
+    return this.cadastreService.updatePerson(requireTenant(ctx), id, body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
   @Delete('persons/:id')
   deletePerson(@CurrentTenant() ctx: TenantContext | undefined, @Param('id', ParseIdPipe) id: string) {
     return this.cadastreService.deletePerson(requireTenant(ctx), id);
@@ -100,6 +112,16 @@ export class CadastreController {
     @Body() body: CreateOccupancyDto,
   ) {
     return this.cadastreService.createOccupancy(requireTenant(ctx), body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Patch('occupancies/:id')
+  updateOccupancy(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+    @Body() body: UpdateOccupancyDto,
+  ) {
+    return this.cadastreService.updateOccupancy(requireTenant(ctx), id, body);
   }
 
   @Roles('SUPERADMIN', 'ADMIN')

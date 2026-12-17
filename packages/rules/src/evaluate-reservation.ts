@@ -1,5 +1,10 @@
 import { REJECTION_CODES, resolveEffectiveRole } from '@noah/domain';
-import { getLocalDateParts, getLocalDayName, parseHhmmToMinutes } from './timezone.js';
+import {
+  getLocalDateParts,
+  getLocalDayName,
+  getLocalFullDayName,
+  parseHhmmToMinutes,
+} from './timezone.js';
 import {
   type EvaluationInput,
   type EvaluationResult,
@@ -22,6 +27,33 @@ const OVERLAP_ACTIVE_STATUSES = new Set([
 
 function overlaps(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date): boolean {
   return aStart.getTime() < bEnd.getTime() && bStart.getTime() < aEnd.getTime();
+}
+
+function peakSimultaneousAttendees(
+  windowStart: Date,
+  windowEnd: Date,
+  overlapping: ReadonlyArray<{ startsAt: Date; endsAt: Date; declaredAttendees: number }>,
+): number {
+  const wStart = windowStart.getTime();
+  const wEnd = windowEnd.getTime();
+  const events: Array<{ t: number; delta: number }> = [];
+  for (const r of overlapping) {
+    const start = Math.max(wStart, r.startsAt.getTime());
+    const end = Math.min(wEnd, r.endsAt.getTime());
+    if (start < end) {
+      events.push({ t: start, delta: r.declaredAttendees });
+      events.push({ t: end, delta: -r.declaredAttendees });
+    }
+  }
+  // Half-open [start, end): process departures (delta < 0) before arrivals at the same timestamp
+  events.sort((a, b) => a.t - b.t || a.delta - b.delta);
+  let current = 0;
+  let peak = 0;
+  for (const ev of events) {
+    current += ev.delta;
+    if (current > peak) peak = current;
+  }
+  return peak;
 }
 
 /**
@@ -108,11 +140,13 @@ export function evaluateReservation(input: EvaluationInput): EvaluationResult {
     };
   }
 
-  const startLocal = getLocalDateParts(request.startsAt, timezone);
-  const endLocal = getLocalDateParts(request.endsAt, timezone);
+  const weekStart = tenant.frequencyWeekStart ?? 'MONDAY';
+  const startLocal = getLocalDateParts(request.startsAt, timezone, weekStart);
+  const endLocal = getLocalDateParts(request.endsAt, timezone, weekStart);
   const startMinutes = startLocal.hour * 60 + startLocal.minute;
   const endMinutes = endLocal.hour * 60 + endLocal.minute;
   const localDayName = getLocalDayName(startLocal);
+  const localFullDayName = getLocalFullDayName(startLocal);
 
   for (const amenity of amenities) {
     if (durationMinutes > amenity.maxDurationMinutes) {
@@ -128,7 +162,10 @@ export function evaluateReservation(input: EvaluationInput): EvaluationResult {
     }
 
     if (amenity.schedule !== null) {
-      const window = amenity.schedule[localDayName] ?? amenity.schedule['all'];
+      const window =
+        amenity.schedule[localDayName] ??
+        amenity.schedule[localFullDayName] ??
+        amenity.schedule['all'];
       if (!window || startLocal.dayKey !== endLocal.dayKey) {
         return {
           ok: false,
@@ -180,7 +217,7 @@ export function evaluateReservation(input: EvaluationInput): EvaluationResult {
       if (res.unitId !== unit.id) return false;
       if (!FREQUENCY_COUNTED_STATUSES.has(res.status)) return false;
       if (!res.amenityIds.includes(amenity.id)) return false;
-      const resLocal = getLocalDateParts(res.startsAt, timezone);
+      const resLocal = getLocalDateParts(res.startsAt, timezone, weekStart);
       if (period === 'DAY') return resLocal.dayKey === startLocal.dayKey;
       if (period === 'WEEK') return resLocal.weekKey === startLocal.weekKey;
       return resLocal.monthKey === startLocal.monthKey;
@@ -229,7 +266,11 @@ export function evaluateReservation(input: EvaluationInput): EvaluationResult {
           details: { amenityId: amenity.id, reason: 'ADMIN_BLOCK' },
         };
       }
-      const existingAttendees = overlapping.reduce((sum, r) => sum + r.declaredAttendees, 0);
+      const existingAttendees = peakSimultaneousAttendees(
+        request.startsAt,
+        request.endsAt,
+        overlapping,
+      );
       if (existingAttendees + request.declaredAttendees > amenity.capacity) {
         return {
           ok: false,

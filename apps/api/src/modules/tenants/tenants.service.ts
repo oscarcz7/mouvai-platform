@@ -3,6 +3,7 @@ import { DomainError, generateUuidV7, type OccupancyRole, type TenantContext } f
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { buildComboKey, validateAmenityInput } from '../catalog/catalog.validation.js';
+import { invalidateTenantConversationContext } from '../messaging/conversation-context.service.js';
 
 const ALL_OCCUPANCY_ROLES: OccupancyRole[] = [
   'OWNER_RESIDENT',
@@ -19,6 +20,7 @@ export interface BuildingConfigImportJson {
     ruc?: string;
     logoUrl?: string;
     timezone?: string;
+    whatsappPhoneNumberId?: string | null;
     administrator?: Record<string, unknown>;
     security?: Record<string, unknown>;
     officeHours?: Record<string, unknown>;
@@ -36,6 +38,7 @@ export interface BuildingConfigImportJson {
     shortNoticeAdvanceMinutes: number;
     frequencyWeekStart?: string;
     monthlyFeeDueDay?: number;
+    confirmWithCleaningCharge?: boolean;
     cancellationPolicy?: Record<string, unknown>;
   };
   unitTypes: Array<{ code: string; name: string; bedrooms?: number; includedGuests: number }>;
@@ -132,6 +135,7 @@ export class TenantsService {
     ruc?: string;
     logoUrl?: string;
     timezone?: string;
+    whatsappPhoneNumberId?: string | null;
     contacts?: Record<string, unknown>;
     officeHours?: Record<string, unknown>;
     bankAccounts?: Array<Record<string, unknown>>;
@@ -143,6 +147,18 @@ export class TenantsService {
       throw new DomainError('TENANT_CODE_EXISTS', 'Ya existe un edificio con ese código.', 409);
     }
 
+    const waId = input.whatsappPhoneNumberId?.trim() || null;
+    if (waId) {
+      const waDup = await this.prisma.tenant.findUnique({ where: { whatsappPhoneNumberId: waId } });
+      if (waDup) {
+        throw new DomainError(
+          'WHATSAPP_PHONE_ID_EXISTS',
+          'Ese Phone Number ID de WhatsApp ya está asignado a otro edificio.',
+          409,
+        );
+      }
+    }
+
     const created = await this.prisma.tenant.create({
       data: {
         id: generateUuidV7(),
@@ -151,6 +167,7 @@ export class TenantsService {
         ruc: input.ruc,
         logoUrl: input.logoUrl,
         timezone: input.timezone ?? 'America/Guayaquil',
+        whatsappPhoneNumberId: waId,
         contacts: input.contacts as Prisma.InputJsonValue | undefined,
         officeHours: input.officeHours as Prisma.InputJsonValue | undefined,
         bankAccounts: input.bankAccounts as Prisma.InputJsonValue | undefined,
@@ -208,6 +225,7 @@ export class TenantsService {
       ruc?: string;
       logoUrl?: string;
       timezone?: string;
+      whatsappPhoneNumberId?: string | null;
       contacts?: Record<string, unknown>;
       officeHours?: Record<string, unknown>;
       bankAccounts?: Array<Record<string, unknown>>;
@@ -219,6 +237,22 @@ export class TenantsService {
     if (!before) {
       throw new DomainError('TENANT_NOT_FOUND', 'Edificio no encontrado.', 404);
     }
+    const nextWaId =
+      input.whatsappPhoneNumberId !== undefined
+        ? input.whatsappPhoneNumberId?.trim() || null
+        : undefined;
+    if (nextWaId) {
+      const waDup = await this.prisma.tenant.findUnique({
+        where: { whatsappPhoneNumberId: nextWaId },
+      });
+      if (waDup && waDup.id !== tenantId) {
+        throw new DomainError(
+          'WHATSAPP_PHONE_ID_EXISTS',
+          'Ese Phone Number ID de WhatsApp ya está asignado a otro edificio.',
+          409,
+        );
+      }
+    }
     const updated = await this.prisma.tenant.update({
       where: { id: tenantId },
       data: {
@@ -226,6 +260,7 @@ export class TenantsService {
         ...(input.ruc !== undefined ? { ruc: input.ruc } : {}),
         ...(input.logoUrl !== undefined ? { logoUrl: input.logoUrl } : {}),
         ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+        ...(nextWaId !== undefined ? { whatsappPhoneNumberId: nextWaId } : {}),
         ...(input.contacts !== undefined ? { contacts: input.contacts as Prisma.InputJsonValue } : {}),
         ...(input.officeHours !== undefined
           ? { officeHours: input.officeHours as Prisma.InputJsonValue }
@@ -242,7 +277,16 @@ export class TenantsService {
 
     // Constitution VII: building config changes — especially the bank accounts residents pay
     // into — must leave a before/after trail.
-    const fields = ['name', 'ruc', 'logoUrl', 'timezone', 'contacts', 'officeHours', 'bankAccounts'] as const;
+    const fields = [
+      'name',
+      'ruc',
+      'logoUrl',
+      'timezone',
+      'whatsappPhoneNumberId',
+      'contacts',
+      'officeHours',
+      'bankAccounts',
+    ] as const;
     const changed = fields.filter(
       (f) => input[f] !== undefined && JSON.stringify(before[f]) !== JSON.stringify(updated[f]),
     );
@@ -271,6 +315,7 @@ export class TenantsService {
       );
     }
 
+    invalidateTenantConversationContext(tenantId);
     return updated;
   }
 
@@ -291,6 +336,9 @@ export class TenantsService {
         ruc: config.tenant.ruc,
         logoUrl: config.tenant.logoUrl,
         timezone: config.tenant.timezone ?? 'America/Guayaquil',
+        ...(config.tenant.whatsappPhoneNumberId !== undefined
+          ? { whatsappPhoneNumberId: config.tenant.whatsappPhoneNumberId?.trim() || null }
+          : {}),
         contacts: {
           administrator: config.tenant.administrator ?? null,
           security: config.tenant.security ?? null,
@@ -305,6 +353,9 @@ export class TenantsService {
         ruc: config.tenant.ruc,
         logoUrl: config.tenant.logoUrl,
         timezone: config.tenant.timezone ?? 'America/Guayaquil',
+        ...(config.tenant.whatsappPhoneNumberId !== undefined
+          ? { whatsappPhoneNumberId: config.tenant.whatsappPhoneNumberId?.trim() || null }
+          : {}),
         contacts: {
           administrator: config.tenant.administrator ?? null,
           security: config.tenant.security ?? null,
@@ -337,6 +388,9 @@ export class TenantsService {
         frequencyWeekStart: config.settings.frequencyWeekStart ?? 'MONDAY',
         ...(config.settings.monthlyFeeDueDay !== undefined
           ? { monthlyFeeDueDay: config.settings.monthlyFeeDueDay }
+          : {}),
+        ...(config.settings.confirmWithCleaningCharge !== undefined
+          ? { confirmWithCleaningCharge: config.settings.confirmWithCleaningCharge }
           : {}),
         cancellationPolicy: (config.settings.cancellationPolicy ?? null) as Prisma.InputJsonValue,
       };
@@ -495,6 +549,7 @@ export class TenantsService {
         },
       });
 
+      invalidateTenantConversationContext(tenant.id);
       return {
         tenantId: tenant.id,
         code: tenant.code,
@@ -565,6 +620,7 @@ export class TenantsService {
             shortNoticeAdvanceMinutes: settings.shortNoticeAdvanceMinutes,
             frequencyWeekStart: settings.frequencyWeekStart,
             monthlyFeeDueDay: settings.monthlyFeeDueDay,
+            confirmWithCleaningCharge: settings.confirmWithCleaningCharge,
             cancellationPolicy: settings.cancellationPolicy ?? Prisma.JsonNull,
           },
         });

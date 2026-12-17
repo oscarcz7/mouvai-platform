@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Download, KeyRound, Pencil, Plus, Trash2, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, Pencil, Plus, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { Money, StatusBadge } from '@noah/ui';
 import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -28,9 +28,47 @@ interface UnitRow {
   monthlyFeeIsManual: boolean;
   /** Computed by the API: area × building rate (0 without area or rate). */
   autoMonthlyFeeCents: number;
+  suspendedUntil?: string | null;
   isActive: boolean;
   unitType: { name: string };
-  occupancies: Array<{ id: string; role: string; person: { fullName: string } }>;
+  occupancies: Array<{
+    id: string;
+    role: string;
+    validFrom?: string;
+    validTo?: string | null;
+    person: { fullName: string };
+  }>;
+}
+
+interface CadastreImportPreview {
+  total: number;
+  validCount: number;
+  errorCount: number;
+  rows: Array<{ row: number; valid: boolean; errors: string[] }>;
+}
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
 }
 
 interface PersonRow {
@@ -53,8 +91,16 @@ export default function CadastrePage() {
   const [persons, setPersons] = useState<PersonRow[]>([]);
   const [unitTypes, setUnitTypes] = useState<UnitTypeRow[]>([]);
   const [feePerSqmCents, setFeePerSqmCents] = useState(0);
-  const [drawer, setDrawer] = useState<'unit' | 'person' | 'occupancy' | null>(null);
+  const [drawer, setDrawer] = useState<'unit' | 'person' | 'occupancy' | 'import' | null>(null);
   const [editingUnit, setEditingUnit] = useState<UnitRow | null>(null);
+  const [editingPerson, setEditingPerson] = useState<PersonRow | null>(null);
+  const [editingOccupancy, setEditingOccupancy] = useState<{
+    id: string;
+    label: string;
+    role: string;
+    validFrom?: string;
+    validTo?: string | null;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -67,6 +113,7 @@ export default function CadastrePage() {
   const [uAreaSqm, setUAreaSqm] = useState('');
   const [uManualFee, setUManualFee] = useState(false);
   const [uFeeUsd, setUFeeUsd] = useState('');
+  const [uSuspendedUntil, setUSuspendedUntil] = useState('');
 
   const [pName, setPName] = useState('');
   const [pNationalId, setPNationalId] = useState('');
@@ -78,6 +125,10 @@ export default function CadastrePage() {
   const [oRole, setORole] = useState('OWNER_RESIDENT');
   const [oValidFrom, setOValidFrom] = useState(() => todayInZone(tenantTimezone));
   const [oValidTo, setOValidTo] = useState('');
+
+  const [importCsvText, setImportCsvText] = useState('');
+  const [importRows, setImportRows] = useState<Array<Record<string, unknown>>>([]);
+  const [importPreview, setImportPreview] = useState<CadastreImportPreview | null>(null);
 
   const canEdit = me.role === 'SUPERADMIN' || me.role === 'ADMIN';
 
@@ -126,6 +177,7 @@ export default function CadastrePage() {
     setUAreaSqm('');
     setUManualFee(feePerSqmCents === 0);
     setUFeeUsd('');
+    setUSuspendedUntil('');
     setDrawer('unit');
   }
 
@@ -139,7 +191,52 @@ export default function CadastrePage() {
     setUAreaSqm(u.areaSqm !== null && u.areaSqm !== undefined ? String(u.areaSqm) : '');
     setUManualFee(u.monthlyFeeIsManual);
     setUFeeUsd((u.monthlyFeeCents / 100).toFixed(2));
+    setUSuspendedUntil(u.suspendedUntil ? u.suspendedUntil.slice(0, 10) : '');
     setDrawer('unit');
+  }
+
+  function openCreatePerson() {
+    setError(null);
+    setEditingPerson(null);
+    setPName('');
+    setPNationalId('');
+    setPPhone('');
+    setPEmail('');
+    setDrawer('person');
+  }
+
+  function openEditPerson(p: PersonRow) {
+    setError(null);
+    setEditingPerson(p);
+    setPName(p.fullName);
+    setPNationalId('');
+    setPPhone(p.waPhone);
+    setPEmail(p.email ?? '');
+    setDrawer('person');
+  }
+
+  function openCreateOccupancy() {
+    setError(null);
+    setEditingOccupancy(null);
+    setORole('OWNER_RESIDENT');
+    setOValidFrom(todayInZone(tenantTimezone));
+    setOValidTo('');
+    setDrawer('occupancy');
+  }
+
+  function openEditOccupancy(u: UnitRow, o: UnitRow['occupancies'][number]) {
+    setError(null);
+    setEditingOccupancy({
+      id: o.id,
+      label: `${o.person.fullName} · Depto. ${u.number}`,
+      role: o.role,
+      validFrom: o.validFrom,
+      validTo: o.validTo,
+    });
+    setORole(o.role);
+    setOValidFrom(o.validFrom ? o.validFrom.slice(0, 10) : todayInZone(tenantTimezone));
+    setOValidTo(o.validTo ? o.validTo.slice(0, 10) : '');
+    setDrawer('occupancy');
   }
 
   function handleTypeChange(nextTypeId: string) {
@@ -161,6 +258,13 @@ export default function CadastrePage() {
       ...(uManualFee
         ? { monthlyFeeMode: 'MANUAL' as const, monthlyFeeCents: Math.round(Number(uFeeUsd) * 100) }
         : { monthlyFeeMode: 'AUTO' as const }),
+      ...(editingUnit
+        ? {
+            suspendedUntil: uSuspendedUntil
+              ? zonedTimeToUtcIso(uSuspendedUntil, '23:59:59', tenantTimezone)
+              : null,
+          }
+        : {}),
     };
     setSaving(true);
     try {
@@ -181,54 +285,169 @@ export default function CadastrePage() {
     }
   }
 
-  async function handleCreatePerson(e: FormEvent) {
+  async function handleSavePerson(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setSaving(true);
     try {
-      await apiFetch('/cadastre/persons', {
-        method: 'POST',
-        body: {
-          fullName: pName,
-          nationalId: pNationalId,
-          waPhone: pPhone,
-          ...(pEmail ? { email: pEmail } : {}),
-        },
-      });
+      if (editingPerson) {
+        await apiFetch(`/cadastre/persons/${editingPerson.id}`, {
+          method: 'PATCH',
+          body: {
+            fullName: pName,
+            waPhone: pPhone,
+            email: pEmail.trim() || null,
+            ...(pNationalId.trim() ? { nationalId: pNationalId.trim() } : {}),
+          },
+        });
+        setToast(`Datos de ${pName} actualizados.`);
+      } else {
+        await apiFetch('/cadastre/persons', {
+          method: 'POST',
+          body: {
+            fullName: pName,
+            nationalId: pNationalId,
+            waPhone: pPhone,
+            ...(pEmail ? { email: pEmail } : {}),
+          },
+        });
+        setToast('Persona registrada correctamente.');
+      }
+      setEditingPerson(null);
       setPName('');
       setPNationalId('');
       setPPhone('');
       setPEmail('');
       setDrawer(null);
-      setToast('Persona registrada correctamente.');
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar persona.');
+      setError(err instanceof Error ? err.message : 'Error al guardar persona.');
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleCreateOccupancy(e: FormEvent) {
+  async function handleSaveOccupancy(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setSaving(true);
     try {
-      await apiFetch('/cadastre/occupancies', {
-        method: 'POST',
-        body: {
-          unitId: oUnitId,
-          personId: oPersonId,
-          role: oRole,
-          validFrom: zonedTimeToUtcIso(oValidFrom, '00:00:00', tenantTimezone),
-          ...(oValidTo ? { validTo: zonedTimeToUtcIso(oValidTo, '23:59:59', tenantTimezone) } : {}),
-        },
-      });
+      if (editingOccupancy) {
+        await apiFetch(`/cadastre/occupancies/${editingOccupancy.id}`, {
+          method: 'PATCH',
+          body: {
+            role: oRole,
+            validFrom: zonedTimeToUtcIso(oValidFrom, '00:00:00', tenantTimezone),
+            validTo: oValidTo ? zonedTimeToUtcIso(oValidTo, '23:59:59', tenantTimezone) : null,
+          },
+        });
+        setToast('Ocupación actualizada.');
+      } else {
+        await apiFetch('/cadastre/occupancies', {
+          method: 'POST',
+          body: {
+            unitId: oUnitId,
+            personId: oPersonId,
+            role: oRole,
+            validFrom: zonedTimeToUtcIso(oValidFrom, '00:00:00', tenantTimezone),
+            ...(oValidTo ? { validTo: zonedTimeToUtcIso(oValidTo, '23:59:59', tenantTimezone) } : {}),
+          },
+        });
+        setToast('Ocupación registrada.');
+      }
+      setEditingOccupancy(null);
       setDrawer(null);
-      setToast('Ocupación registrada.');
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar ocupación.');
+      setError(err instanceof Error ? err.message : 'Error al guardar ocupación.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function parseCadastreCsv(raw: string): Array<Record<string, unknown>> {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) return [];
+    const headers = parseCsvLine(lines[0]!).map((h) => h.toLowerCase());
+    const idx = (name: string) => headers.indexOf(name.toLowerCase());
+    const rows: Array<Record<string, unknown>> = [];
+    for (const line of lines.slice(1)) {
+      const cols = parseCsvLine(line);
+      const get = (name: string) => {
+        const i = idx(name);
+        return i >= 0 ? (cols[i] ?? '') : '';
+      };
+      const feeUsd = get('monthlyFeeUsd');
+      const validFromRaw = get('validFrom') || todayInZone(tenantTimezone);
+      const validToRaw = get('validTo');
+      rows.push({
+        unitNumber: get('unitNumber'),
+        floor: Number(get('floor') || 1),
+        unitTypeCode: get('unitTypeCode'),
+        ...(feeUsd !== '' ? { monthlyFeeCents: Math.round(Number(feeUsd) * 100) } : {}),
+        personFullName: get('personFullName'),
+        nationalId: get('nationalId'),
+        waPhone: get('waPhone'),
+        ...(get('email') ? { email: get('email') } : {}),
+        role: get('role') || 'OWNER_RESIDENT',
+        validFrom: validFromRaw.includes('T')
+          ? validFromRaw
+          : zonedTimeToUtcIso(validFromRaw, '00:00:00', tenantTimezone),
+        ...(validToRaw
+          ? {
+              validTo: validToRaw.includes('T')
+                ? validToRaw
+                : zonedTimeToUtcIso(validToRaw, '23:59:59', tenantTimezone),
+            }
+          : {}),
+      });
+    }
+    return rows;
+  }
+
+  async function handlePreviewImport(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const parsed = parseCadastreCsv(importCsvText);
+    if (parsed.length === 0) {
+      setError('El CSV debe incluir fila de encabezados y al menos una fila de datos.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const preview = await apiFetch<CadastreImportPreview>('/cadastre/import/preview', {
+        method: 'POST',
+        body: { rows: parsed },
+      });
+      setImportRows(parsed);
+      setImportPreview(preview);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al validar el archivo CSV.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (importRows.length === 0) return;
+    setError(null);
+    setSaving(true);
+    try {
+      await apiFetch('/cadastre/import/confirm', {
+        method: 'POST',
+        body: { rows: importRows },
+      });
+      setDrawer(null);
+      setImportCsvText('');
+      setImportRows([]);
+      setImportPreview(null);
+      setToast(`Catastro importado (${importRows.length} filas procesadas).`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al confirmar importación.');
     } finally {
       setSaving(false);
     }
@@ -306,10 +525,23 @@ export default function CadastrePage() {
             </button>
             {canEdit && (
               <>
-                <button type="button" className="h-btn-outline" onClick={() => { setError(null); setDrawer('occupancy'); }}>
+                <button
+                  type="button"
+                  className="h-btn-outline"
+                  onClick={() => {
+                    setError(null);
+                    setImportCsvText('');
+                    setImportRows([]);
+                    setImportPreview(null);
+                    setDrawer('import');
+                  }}
+                >
+                  <Upload size={14} /> Importar CSV
+                </button>
+                <button type="button" className="h-btn-outline" onClick={openCreateOccupancy}>
                   <KeyRound size={14} /> + Ocupación
                 </button>
-                <button type="button" className="h-btn-outline" onClick={() => { setError(null); setDrawer('person'); }}>
+                <button type="button" className="h-btn-outline" onClick={openCreatePerson}>
                   <UserPlus size={14} /> + Persona
                 </button>
                 <button type="button" className="h-btn-dark" onClick={openCreateUnit}>
@@ -416,23 +648,41 @@ export default function CadastrePage() {
                                   border={roleMeta.border}
                                 />
                                 {canEdit && (
-                                  <button
-                                    type="button"
-                                    title="Quitar ocupación"
-                                    aria-label={`Quitar ocupación de ${o.person.fullName}`}
-                                    onClick={() => void handleDeleteOccupancy(o.id, o.person.fullName)}
-                                    style={{
-                                      border: 0,
-                                      background: 'transparent',
-                                      cursor: 'pointer',
-                                      color: '#b7544d',
-                                      padding: '0 2px',
-                                      fontWeight: 700,
-                                      lineHeight: 1,
-                                    }}
-                                  >
-                                    ×
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="Editar ocupación"
+                                      aria-label={`Editar ocupación de ${o.person.fullName}`}
+                                      onClick={() => openEditOccupancy(u, o)}
+                                      style={{
+                                        border: 0,
+                                        background: 'transparent',
+                                        cursor: 'pointer',
+                                        color: 'var(--muted-foreground)',
+                                        padding: '0 2px',
+                                        lineHeight: 1,
+                                      }}
+                                    >
+                                      <Pencil size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Quitar ocupación"
+                                      aria-label={`Quitar ocupación de ${o.person.fullName}`}
+                                      onClick={() => void handleDeleteOccupancy(o.id, o.person.fullName)}
+                                      style={{
+                                        border: 0,
+                                        background: 'transparent',
+                                        cursor: 'pointer',
+                                        color: '#b7544d',
+                                        padding: '0 2px',
+                                        fontWeight: 700,
+                                        lineHeight: 1,
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </>
                                 )}
                               </span>
                             );
@@ -444,6 +694,11 @@ export default function CadastrePage() {
                     </td>
                     <td>
                       <StatusBadge status={u.isActive ? 'ACTIVE' : 'INACTIVE'} />
+                      {u.suspendedUntil && new Date(u.suspendedUntil) > new Date() && (
+                        <div style={{ fontSize: '11px', color: '#b7544d', marginTop: '2px' }}>
+                          Suspendida hasta {u.suspendedUntil.slice(0, 10)}
+                        </div>
+                      )}
                     </td>
                     {canEdit && (
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -485,7 +740,10 @@ export default function CadastrePage() {
                   <td>{p.waPhone}</td>
                   <td>{p.email ?? '—'}</td>
                   {canEdit && (
-                    <td style={{ textAlign: 'right' }}>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button type="button" className="h-btn-outline h-btn-sm" style={{ marginRight: '6px' }} onClick={() => openEditPerson(p)}>
+                        <Pencil size={12} /> Editar
+                      </button>
                       <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeletePerson(p)}>
                         <Trash2 size={12} /> Eliminar
                       </button>
@@ -578,6 +836,16 @@ export default function CadastrePage() {
             </label>
           )}
 
+          {editingUnit && (
+            <label className="h-field">
+              Suspensión administrativa de reservas hasta (opcional)
+              <input type="date" value={uSuspendedUntil} onChange={(e) => setUSuspendedUntil(e.target.value)} className="h-input" />
+              <span style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 400 }}>
+                Vacío = sin suspensión. Si tiene fecha futura, bloquea reservas de áreas comunales (R03).
+              </span>
+            </label>
+          )}
+
           <div className="h-drawer-footer">
             <button type="button" className="h-btn-outline" onClick={() => setDrawer(null)}>
               Cancelar
@@ -591,20 +859,23 @@ export default function CadastrePage() {
 
       <HabitatDrawer
         open={drawer === 'person'}
-        title="Nueva persona"
+        title={editingPerson ? `Editar ${editingPerson.fullName}` : 'Nueva persona'}
         subtitle="La cédula/pasaporte se cifra con AES-256-GCM y el teléfono se normaliza a E.164."
-        onClose={() => setDrawer(null)}
+        onClose={() => {
+          setEditingPerson(null);
+          setDrawer(null);
+        }}
         width={440}
       >
         {error && <HabitatToast type="err" text={error} onClose={() => setError(null)} />}
-        <form onSubmit={handleCreatePerson} style={{ display: 'grid', gap: '14px', marginTop: error ? '12px' : 0 }}>
+        <form onSubmit={handleSavePerson} style={{ display: 'grid', gap: '14px', marginTop: error ? '12px' : 0 }}>
           <label className="h-field">
             Nombre completo
             <input required value={pName} onChange={(e) => setPName(e.target.value)} className="h-input" />
           </label>
           <label className="h-field">
-            Cédula o pasaporte
-            <input required value={pNationalId} onChange={(e) => setPNationalId(e.target.value)} className="h-input" />
+            {editingPerson ? 'Nueva cédula o pasaporte (dejar vacío para conservar actual)' : 'Cédula o pasaporte'}
+            <input required={!editingPerson} value={pNationalId} onChange={(e) => setPNationalId(e.target.value)} className="h-input" />
           </label>
           <label className="h-field">
             Teléfono WhatsApp (ej. 0999000000)
@@ -615,11 +886,18 @@ export default function CadastrePage() {
             <input type="email" value={pEmail} onChange={(e) => setPEmail(e.target.value)} className="h-input" />
           </label>
           <div className="h-drawer-footer">
-            <button type="button" className="h-btn-outline" onClick={() => setDrawer(null)}>
+            <button
+              type="button"
+              className="h-btn-outline"
+              onClick={() => {
+                setEditingPerson(null);
+                setDrawer(null);
+              }}
+            >
               Cancelar
             </button>
             <button type="submit" className="h-btn-dark" disabled={saving}>
-              {saving ? 'Guardando…' : 'Guardar persona'}
+              {saving ? 'Guardando…' : editingPerson ? 'Guardar cambios' : 'Guardar persona'}
             </button>
           </div>
         </form>
@@ -627,39 +905,50 @@ export default function CadastrePage() {
 
       <HabitatDrawer
         open={drawer === 'occupancy'}
-        title="Vincular ocupación"
-        subtitle="Asocia una persona a una unidad con su rol y ventana de vigencia."
-        onClose={() => setDrawer(null)}
+        title={editingOccupancy ? `Editar ocupación` : 'Vincular ocupación'}
+        subtitle={
+          editingOccupancy
+            ? editingOccupancy.label
+            : 'Asocia una persona a una unidad con su rol y ventana de vigencia.'
+        }
+        onClose={() => {
+          setEditingOccupancy(null);
+          setDrawer(null);
+        }}
         width={440}
       >
         {error && <HabitatToast type="err" text={error} onClose={() => setError(null)} />}
-        <form onSubmit={handleCreateOccupancy} style={{ display: 'grid', gap: '14px', marginTop: error ? '12px' : 0 }}>
-          <label className="h-field">
-            Unidad
-            <SearchableSelect
-              value={oUnitId}
-              onChange={setOUnitId}
-              searchPlaceholder="Buscar unidad..."
-              options={units.map((u) => ({
-                value: u.id,
-                label: `Depto. ${u.number}`,
-                keywords: u.number,
-              }))}
-            />
-          </label>
-          <label className="h-field">
-            Persona
-            <SearchableSelect
-              value={oPersonId}
-              onChange={setOPersonId}
-              searchPlaceholder="Buscar persona o teléfono..."
-              options={persons.map((p) => ({
-                value: p.id,
-                label: `${p.fullName} (${p.waPhone})`,
-                keywords: p.waPhone,
-              }))}
-            />
-          </label>
+        <form onSubmit={handleSaveOccupancy} style={{ display: 'grid', gap: '14px', marginTop: error ? '12px' : 0 }}>
+          {!editingOccupancy && (
+            <>
+              <label className="h-field">
+                Unidad
+                <SearchableSelect
+                  value={oUnitId}
+                  onChange={setOUnitId}
+                  searchPlaceholder="Buscar unidad..."
+                  options={units.map((u) => ({
+                    value: u.id,
+                    label: `Depto. ${u.number}`,
+                    keywords: u.number,
+                  }))}
+                />
+              </label>
+              <label className="h-field">
+                Persona
+                <SearchableSelect
+                  value={oPersonId}
+                  onChange={setOPersonId}
+                  searchPlaceholder="Buscar persona o teléfono..."
+                  options={persons.map((p) => ({
+                    value: p.id,
+                    label: `${p.fullName} (${p.waPhone})`,
+                    keywords: p.waPhone,
+                  }))}
+                />
+              </label>
+            </>
+          )}
           <label className="h-field">
             Rol de ocupación
             <SearchableSelect
@@ -670,8 +959,8 @@ export default function CadastrePage() {
                 { value: 'OWNER_RESIDENT', label: 'Propietario residente' },
                 { value: 'LONG_TERM_TENANT', label: 'Arrendatario fijo' },
                 { value: 'OWNER_LANDLORD', label: 'Propietario arrendador' },
-                { value: 'AIRBNB_HOST', label: 'Anfitrión Airbnb' },
-                { value: 'AIRBNB_GUEST', label: 'Huésped Airbnb' },
+                { value: 'AIRBNB_HOST', label: 'Anfitrión renta corta' },
+                { value: 'AIRBNB_GUEST', label: 'Huésped renta corta' },
               ]}
             />
           </label>
@@ -686,12 +975,114 @@ export default function CadastrePage() {
             </label>
           </div>
           <div className="h-drawer-footer">
-            <button type="button" className="h-btn-outline" onClick={() => setDrawer(null)}>
+            <button
+              type="button"
+              className="h-btn-outline"
+              onClick={() => {
+                setEditingOccupancy(null);
+                setDrawer(null);
+              }}
+            >
               Cancelar
             </button>
             <button type="submit" className="h-btn-dark" disabled={saving}>
-              {saving ? 'Guardando…' : 'Guardar ocupación'}
+              {saving ? 'Guardando…' : editingOccupancy ? 'Guardar cambios' : 'Guardar ocupación'}
             </button>
+          </div>
+        </form>
+      </HabitatDrawer>
+
+      <HabitatDrawer
+        open={drawer === 'import'}
+        title="Importación masiva de catastro (CSV)"
+        subtitle="Carga departamentos, propietarios y ocupaciones en lote con vista previa antes de aplicar."
+        onClose={() => setDrawer(null)}
+        width={560}
+      >
+        {error && <HabitatToast type="err" text={error} onClose={() => setError(null)} />}
+        <form onSubmit={handlePreviewImport} style={{ display: 'grid', gap: '14px', marginTop: error ? '12px' : 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+              Columnas: <code>unitNumber,floor,unitTypeCode,monthlyFeeUsd,personFullName,nationalId,waPhone,email,role,validFrom,validTo</code>
+            </span>
+            <button
+              type="button"
+              className="h-btn-outline h-btn-sm"
+              onClick={() =>
+                downloadCsv(
+                  'plantilla-catastro.csv',
+                  ['unitNumber', 'floor', 'unitTypeCode', 'monthlyFeeUsd', 'personFullName', 'nationalId', 'waPhone', 'email', 'role', 'validFrom', 'validTo'],
+                  [['101', '1', unitTypes[0]?.code ?? 'SUITE', '120.00', 'Juan Pérez', '1710000001', '0999000001', 'juan@ejemplo.com', 'OWNER_RESIDENT', todayInZone(tenantTimezone), '']],
+                )
+              }
+            >
+              <Download size={12} /> Plantilla CSV
+            </button>
+          </div>
+          <label className="h-field">
+            Cargar archivo .csv
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="h-input"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                void file.text().then((txt) => {
+                  setImportCsvText(txt);
+                  setImportPreview(null);
+                });
+              }}
+            />
+          </label>
+          <label className="h-field">
+            Contenido CSV
+            <textarea
+              required
+              rows={8}
+              value={importCsvText}
+              onChange={(e) => {
+                setImportCsvText(e.target.value);
+                setImportPreview(null);
+              }}
+              placeholder="unitNumber,floor,unitTypeCode,monthlyFeeUsd,personFullName,nationalId,waPhone,email,role,validFrom,validTo"
+              className="h-input"
+              style={{ fontFamily: 'monospace', fontSize: '12px' }}
+            />
+          </label>
+
+          {importPreview && (
+            <div className="h-panel" style={{ padding: '12px 14px', fontSize: '13px', display: 'grid', gap: '6px' }}>
+              <div>
+                <strong>Vista previa:</strong> {importPreview.validCount} válidas · {importPreview.errorCount} con error (total {importPreview.total})
+              </div>
+              {importPreview.errorCount > 0 && (
+                <ul style={{ margin: 0, paddingLeft: '18px', color: '#b7544d', fontSize: '12px' }}>
+                  {importPreview.rows
+                    .filter((r) => !r.valid)
+                    .slice(0, 8)
+                    .map((r) => (
+                      <li key={r.row}>
+                        Fila {r.row}: {r.errors.join(', ')}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="h-drawer-footer">
+            <button type="button" className="h-btn-outline" onClick={() => setDrawer(null)}>
+              Cancelar
+            </button>
+            <button type="submit" className="h-btn-outline" disabled={saving || !importCsvText.trim()}>
+              {saving ? 'Validando…' : 'Validar CSV'}
+            </button>
+            {importPreview && importPreview.errorCount === 0 && importPreview.validCount > 0 && (
+              <button type="button" className="h-btn-dark" disabled={saving} onClick={() => void handleConfirmImport()}>
+                {saving ? 'Importando…' : `Confirmar (${importPreview.validCount})`}
+              </button>
+            )}
           </div>
         </form>
       </HabitatDrawer>

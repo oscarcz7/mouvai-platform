@@ -317,7 +317,7 @@ export default function ReservationsPage() {
               <tr>
                 <th>Área(s)</th>
                 <th>Unidad / Residente</th>
-                <th>Horario (Ecuador)</th>
+                <th>Horario</th>
                 <th>Asistentes</th>
                 <th>Cobro</th>
                 <th>Estado</th>

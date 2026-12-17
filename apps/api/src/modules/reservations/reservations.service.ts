@@ -152,6 +152,7 @@ export class ReservationsService {
         extraGuestDeclaredCents: settings.extraGuestDeclaredCents,
         generalAdvanceHours: settings.generalAdvanceHours,
         shortNoticeAdvanceMinutes: settings.shortNoticeAdvanceMinutes,
+        frequencyWeekStart: settings.frequencyWeekStart,
         confirmWithCleaningCharge: settings.confirmWithCleaningCharge,
       },
       person: { id: input.personId },
@@ -160,7 +161,7 @@ export class ReservationsService {
         unitType: { code: unit.unitType.code, includedGuests: unit.unitType.includedGuests },
         arrearsMonths,
         depositBalanceCents: depositAccount?.balanceCents ?? 0,
-        suspendedUntil: null,
+        suspendedUntil: unit.suspendedUntil,
         occupancies: unit.occupancies.map((o) => ({
           personId: o.personId,
           unitId: o.unitId,
@@ -454,12 +455,19 @@ export class ReservationsService {
       // Cancellation policy (minHoursBefore). Residents (WhatsApp/AI) must respect it;
       // ADMIN/SUPERADMIN may override it — the mandatory reason + audit flag record the exception.
       let outsidePolicy = false;
+      let cleaningFeeHandling = 'NON_REFUNDABLE';
       if (existing.status !== 'ADMIN_BLOCK') {
         const settings = await tx.tenantSettings.findUnique({
           where: { tenantId: ctx.tenantId },
           select: { cancellationPolicy: true },
         });
-        const policy = settings?.cancellationPolicy as { minHoursBefore?: unknown } | null | undefined;
+        const policy = settings?.cancellationPolicy as
+          | { minHoursBefore?: unknown; cleaningFeeHandling?: unknown }
+          | null
+          | undefined;
+        if (typeof policy?.cleaningFeeHandling === 'string') {
+          cleaningFeeHandling = policy.cleaningFeeHandling;
+        }
         const minHours = typeof policy?.minHoursBefore === 'number' ? policy.minHoursBefore : 0;
         const hoursLeft = (existing.startsAt.getTime() - now.getTime()) / 3_600_000;
         if (minHours > 0 && hoursLeft < minHours) {
@@ -501,6 +509,7 @@ export class ReservationsService {
           unitId: existing.unitId,
           reservationId,
           now,
+          cleaningFeeHandling,
         });
       }
 

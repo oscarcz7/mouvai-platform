@@ -245,6 +245,7 @@ export class CadastreService {
       monthlyFeeCents?: number;
       monthlyFeeMode?: 'AUTO' | 'MANUAL';
       isActive?: boolean;
+      suspendedUntil?: string | null;
     },
   ) {
     assertFeeInput(input);
@@ -280,6 +281,9 @@ export class CadastreService {
           monthlyFeeCents: fee.monthlyFeeCents,
           monthlyFeeIsManual: fee.monthlyFeeIsManual,
           ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          ...(input.suspendedUntil !== undefined
+            ? { suspendedUntil: input.suspendedUntil ? new Date(input.suspendedUntil) : null }
+            : {}),
         },
       });
       await this.recordAudit(tx, ctx, 'UNIT_UPDATED', 'Unit', unitId, existing, updated);
@@ -442,6 +446,98 @@ export class CadastreService {
     });
   }
 
+  async updatePerson(
+    ctx: TenantContext,
+    personId: string,
+    input: {
+      fullName?: string;
+      nationalId?: string;
+      waPhone?: string;
+      email?: string | null;
+      consentAt?: string | null;
+      isActive?: boolean;
+    },
+  ) {
+    const waPhone = input.waPhone !== undefined ? normalizeEcuadorPhone(input.waPhone) : undefined;
+    const cleanNationalId = input.nationalId !== undefined ? input.nationalId.trim() : undefined;
+    if (cleanNationalId !== undefined && cleanNationalId.length < 5) {
+      throw new DomainError('INVALID_NATIONAL_ID', 'Cédula o pasaporte inválido.', 422);
+    }
+
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.person.findFirst({ where: { id: personId, tenantId: ctx.tenantId } });
+      if (!existing) {
+        throw new DomainError('PERSON_NOT_FOUND', 'Persona no encontrada.', 404);
+      }
+      if (waPhone !== undefined && waPhone !== existing.waPhone) {
+        const dup = await tx.person.findUnique({
+          where: { tenantId_waPhone: { tenantId: ctx.tenantId, waPhone } },
+        });
+        if (dup && dup.id !== personId) {
+          throw new DomainError(
+            'PHONE_ALREADY_ASSIGNED',
+            'Ese número de WhatsApp ya está asignado a otra persona en este edificio.',
+            409,
+          );
+        }
+      }
+
+      const updated = await tx.person.update({
+        where: { id: personId },
+        data: {
+          ...(input.fullName !== undefined ? { fullName: input.fullName.trim() } : {}),
+          ...(cleanNationalId !== undefined
+            ? {
+                nationalIdEnc: this.encryption.encrypt(cleanNationalId),
+                nationalIdHash: this.encryption.hashNationalId(cleanNationalId),
+                nationalIdMask: maskNationalId(cleanNationalId),
+              }
+            : {}),
+          ...(waPhone !== undefined ? { waPhone } : {}),
+          ...(input.email !== undefined
+            ? { email: input.email ? input.email.trim().toLowerCase() : null }
+            : {}),
+          ...(input.consentAt !== undefined
+            ? { consentAt: input.consentAt ? new Date(input.consentAt) : null }
+            : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        },
+      });
+
+      await this.recordAudit(
+        tx,
+        ctx,
+        'PERSON_UPDATED',
+        'Person',
+        personId,
+        {
+          fullName: existing.fullName,
+          nationalIdMask: existing.nationalIdMask,
+          waPhone: existing.waPhone,
+          email: existing.email,
+          isActive: existing.isActive,
+        },
+        {
+          fullName: updated.fullName,
+          nationalIdMask: updated.nationalIdMask,
+          waPhone: updated.waPhone,
+          email: updated.email,
+          isActive: updated.isActive,
+        },
+      );
+
+      return {
+        id: updated.id,
+        fullName: updated.fullName,
+        nationalId: updated.nationalIdMask,
+        waPhone: updated.waPhone,
+        email: updated.email,
+        consentAt: updated.consentAt,
+        isActive: updated.isActive,
+      };
+    });
+  }
+
   async createOccupancy(
     ctx: TenantContext,
     input: {
@@ -478,6 +574,45 @@ export class CadastreService {
       });
       await this.recordAudit(tx, ctx, 'OCCUPANCY_CREATED', 'Occupancy', created.id, null, created);
       return created;
+    });
+  }
+
+  async updateOccupancy(
+    ctx: TenantContext,
+    occupancyId: string,
+    input: {
+      role?: OccupancyRole;
+      validFrom?: string;
+      validTo?: string | null;
+    },
+  ) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.occupancy.findFirst({
+        where: { id: occupancyId, tenantId: ctx.tenantId },
+      });
+      if (!existing) {
+        throw new DomainError('OCCUPANCY_NOT_FOUND', 'Ocupación no encontrada.', 404);
+      }
+      const nextFrom = input.validFrom !== undefined ? new Date(input.validFrom) : existing.validFrom;
+      const nextTo =
+        input.validTo !== undefined ? (input.validTo ? new Date(input.validTo) : null) : existing.validTo;
+      if (nextTo && nextTo <= nextFrom) {
+        throw new DomainError(
+          'INVALID_OCCUPANCY_DATES',
+          'La fecha de fin debe ser posterior a la fecha de inicio.',
+          422,
+        );
+      }
+      const updated = await tx.occupancy.update({
+        where: { id: occupancyId },
+        data: {
+          ...(input.role !== undefined ? { role: input.role } : {}),
+          validFrom: nextFrom,
+          validTo: nextTo,
+        },
+      });
+      await this.recordAudit(tx, ctx, 'OCCUPANCY_UPDATED', 'Occupancy', occupancyId, existing, updated);
+      return updated;
     });
   }
 

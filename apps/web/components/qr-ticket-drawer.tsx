@@ -406,7 +406,7 @@ export function QrTicketDrawer({
                     }}
                   >
                     {ticket.readers.length === 0
-                      ? 'Sin lector físico vinculado (listo para PoC)'
+                      ? 'Sin lector físico vinculado'
                       : syncMeta.label}
                   </span>
                 )}
@@ -417,7 +417,7 @@ export function QrTicketDrawer({
           {/* WhatsApp Send Controls */}
           <div className="h-panel" style={{ display: 'grid', gap: '10px', padding: '14px' }}>
             <label className="h-field" style={{ margin: 0 }}>
-              <span>Número de WhatsApp destino (puedes poner el tuyo para probar)</span>
+              <span>Número de WhatsApp destino</span>
               <input
                 type="tel"
                 className="h-input"

@@ -53,6 +53,8 @@ function getNavForRole(role: StaffProfile['role']): NavItem[] {
       { href: '/dashboard', label: 'Resumen SaaS', shortLabel: 'Resumen', icon: LayoutDashboard, roles: ['SUPERADMIN'], group: 'Plataforma' },
       { href: '/dashboard/buildings', label: 'Edificios', shortLabel: 'Edificios', icon: Building2, roles: ['SUPERADMIN'], group: 'Plataforma' },
       { href: '/dashboard/users', label: 'Administradores', shortLabel: 'Admins', icon: UserCog, roles: ['SUPERADMIN'], group: 'Plataforma' },
+      { href: '/dashboard/config', label: 'Configurador', shortLabel: 'Config', icon: SlidersHorizontal, roles: ['SUPERADMIN'], group: 'Edificio' },
+      { href: '/dashboard/cadastre', label: 'Catastro', shortLabel: 'Catastro', icon: Users, roles: ['SUPERADMIN'], group: 'Edificio' },
     ];
   }
 
@@ -103,7 +105,7 @@ function Shell({ children }: { children: ReactNode }) {
   const currentItem = visibleItems.find((item) => item.href === pathname);
   const isSuperAdmin = me.role === 'SUPERADMIN';
   const homeHref = me.role === 'GUARD' ? '/dashboard/garita' : '/dashboard';
-  const activeTenantName = me.tenants.find((t) => t.id === tenantId)?.name ?? 'Plataforma NOAH';
+  const activeTenantName = me.tenants.find((t) => t.id === tenantId)?.name ?? 'Plataforma Residencial';
 
   const isFloatingOpen = collapsed && hoverExpanded;
   const showLabels = !collapsed || hoverExpanded;
@@ -241,7 +243,7 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="topbar-right">
-            {!isSuperAdmin && me.tenants.length > 0 && (
+            {me.tenants.length > 0 && (
               <label className="tenant-pill" title="Edificio activo (todos los cambios aplican solo a este edificio)">
                 <Building2 size={14} style={{ color: 'var(--primary)' }} />
                 {me.tenants.length === 1 ? (
@@ -298,12 +300,12 @@ function Shell({ children }: { children: ReactNode }) {
         </nav>
 
         {/* Keying by tenantId guarantees a clean remount on building switch: zero stale forms or cross-building leakage */}
-        <main key={isSuperAdmin ? 'saas' : tenantId} className="dashboard-content">
+        <main key={tenantId || 'saas'} className="dashboard-content">
           {children}
         </main>
 
         <footer className="dashboard-footer">
-          <span>© 2026 NOAH · {isSuperAdmin ? 'Consola SaaS' : activeTenantName}</span>
+          <span>© 2026 {activeTenantName}</span>
           <span>
             <Clock3 size={12} /> {isSuperAdmin ? 'Gestión multi-edificio' : 'Aislamiento activo por edificio'}
           </span>

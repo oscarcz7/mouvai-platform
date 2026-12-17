@@ -462,3 +462,135 @@ describe('evaluateReservation — ADR-0008 confirmWithCleaningCharge', () => {
   });
 });
 
+describe('evaluateReservation — Spec 012 multi-tenant parity', () => {
+  it('R08: respects tenant frequencyWeekStart (SUNDAY groups Sun + Mon into the same week)', () => {
+    const weeklyAmenity = {
+      ...AMENITIES.GYM,
+      id: 'am-weekly',
+      code: 'WEEKLY_GYM',
+      frequency: { period: 'WEEK' as const, max: 1 },
+    };
+    const accessRule = {
+      amenityId: 'am-weekly',
+      occupancyRole: 'OWNER_RESIDENT' as const,
+      allowed: true,
+    };
+    // 2026-11-29 is Sunday; 2026-11-30 is Monday
+    const existingSunday = [
+      {
+        id: 'r-sun',
+        unitId: 'u-101',
+        amenityIds: ['am-weekly'],
+        startsAt: new Date('2026-11-29T10:00:00-05:00'),
+        endsAt: new Date('2026-11-29T11:00:00-05:00'),
+        declaredAttendees: 1,
+        status: 'CONFIRMED' as const,
+      },
+    ];
+    const reqMonday = {
+      startsAt: new Date('2026-11-30T10:00:00-05:00'),
+      endsAt: new Date('2026-11-30T11:00:00-05:00'),
+      declaredAttendees: 1,
+    };
+
+    const mondayStartRes = evaluateReservation(
+      baseInput({
+        now: new Date('2026-11-28T08:00:00-05:00'),
+        tenant: { ...SETTINGS, frequencyWeekStart: 'MONDAY' },
+        amenities: [weeklyAmenity],
+        accessRules: [accessRule],
+        request: reqMonday,
+        existing: existingSunday,
+      }),
+    );
+    expect(mondayStartRes.ok).toBe(true);
+
+    const sundayStartRes = evaluateReservation(
+      baseInput({
+        now: new Date('2026-11-28T08:00:00-05:00'),
+        tenant: { ...SETTINGS, frequencyWeekStart: 'SUNDAY' },
+        amenities: [weeklyAmenity],
+        accessRules: [accessRule],
+        request: reqMonday,
+        existing: existingSunday,
+      }),
+    );
+    expect(sundayStartRes.ok).toBe(false);
+    if (!sundayStartRes.ok) {
+      expect(sundayStartRes.code).toBe(REJECTION_CODES.FREQUENCY_LIMIT_REACHED);
+    }
+  });
+
+  it('R09: SHARED capacity evaluates peak simultaneous attendees, not naive sum across disjoint overlaps', () => {
+    // Gym capacity is 20. Two disjoint bookings (18:00-19:00 and 19:00-20:00) have 12 people each.
+    // A new 18:30-19:30 booking for 8 people has peak 12 + 8 = 20 (allowed), while 9 people -> peak 21 (rejected).
+    const existing = [
+      {
+        id: 'r-1',
+        unitId: 'u-2',
+        amenityIds: ['am-gym'],
+        startsAt: new Date('2026-11-23T18:00:00-05:00'),
+        endsAt: new Date('2026-11-23T19:00:00-05:00'),
+        declaredAttendees: 12,
+        status: 'CONFIRMED' as const,
+      },
+      {
+        id: 'r-2',
+        unitId: 'u-3',
+        amenityIds: ['am-gym'],
+        startsAt: new Date('2026-11-23T19:00:00-05:00'),
+        endsAt: new Date('2026-11-23T20:00:00-05:00'),
+        declaredAttendees: 12,
+        status: 'CONFIRMED' as const,
+      },
+    ];
+
+    const allowed = evaluateReservation(
+      baseInput({
+        request: {
+          startsAt: new Date('2026-11-23T18:30:00-05:00'),
+          endsAt: new Date('2026-11-23T19:30:00-05:00'),
+          declaredAttendees: 8,
+        },
+        existing,
+      }),
+    );
+    expect(allowed.ok).toBe(true);
+
+    const rejected = evaluateReservation(
+      baseInput({
+        request: {
+          startsAt: new Date('2026-11-23T18:30:00-05:00'),
+          endsAt: new Date('2026-11-23T19:30:00-05:00'),
+          declaredAttendees: 9,
+        },
+        existing,
+      }),
+    );
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.code).toBe(REJECTION_CODES.CAPACITY_EXCEEDED);
+    }
+  });
+
+  it('R06: accepts per-day schedule keyed by full day name (MONDAY) as well as short code (MON)', () => {
+    // 2026-11-23 is Monday
+    const customGym = {
+      ...AMENITIES.GYM,
+      schedule: { MONDAY: { open: '18:00', close: '21:00' } },
+    };
+    const res = evaluateReservation(
+      baseInput({
+        amenities: [customGym],
+        request: {
+          startsAt: new Date('2026-11-23T19:00:00-05:00'),
+          endsAt: new Date('2026-11-23T20:00:00-05:00'),
+          declaredAttendees: 2,
+        },
+      }),
+    );
+    expect(res.ok).toBe(true);
+  });
+});
+
+

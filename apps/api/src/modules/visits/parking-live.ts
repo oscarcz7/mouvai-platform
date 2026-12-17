@@ -4,6 +4,7 @@ export interface ParkingLiveConfig {
   freeMinutes: number;
   overtimeFeeCentsPerHour: number;
   alertMarginMinutes: number;
+  rounding?: string;
 }
 
 export type ParkingAlertLevel = 'OK' | 'WARNING' | 'OVERTIME';
@@ -29,6 +30,7 @@ export function computeParkingLiveStatus(checkInAt: Date, now: Date, config: Par
   const calc = calculateParkingOvertime(checkInAt, now, {
     freeMinutes: config.freeMinutes,
     overtimeFeeCentsPerHour: config.overtimeFeeCentsPerHour,
+    rounding: config.rounding,
   });
   const remainingFreeMinutes = Math.max(0, config.freeMinutes - minutesParked);
   const alertLevel: ParkingAlertLevel =

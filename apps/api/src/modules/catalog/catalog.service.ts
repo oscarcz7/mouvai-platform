@@ -9,6 +9,7 @@ import {
   validateAmenityInput,
 } from './catalog.validation.js';
 import { computeAutoMonthlyFeeCents } from '../cadastre/monthly-fee.js';
+import { invalidateTenantConversationContext } from '../messaging/conversation-context.service.js';
 
 export interface UpsertSettingsInput {
   monthlyFeePerSqmCents?: number;
@@ -22,6 +23,7 @@ export interface UpsertSettingsInput {
   shortNoticeAdvanceMinutes: number;
   frequencyWeekStart?: string;
   monthlyFeeDueDay?: number;
+  confirmWithCleaningCharge?: boolean;
   cancellationPolicy?: Record<string, unknown> | null;
 }
 
@@ -103,6 +105,9 @@ export class CatalogService {
         frequencyWeekStart: input.frequencyWeekStart ?? 'MONDAY',
         // Omitted = keep the stored value (DB default on create).
         ...(input.monthlyFeeDueDay !== undefined ? { monthlyFeeDueDay: input.monthlyFeeDueDay } : {}),
+        ...(input.confirmWithCleaningCharge !== undefined
+          ? { confirmWithCleaningCharge: input.confirmWithCleaningCharge }
+          : {}),
         // null (explicit clear) and undefined both store JSON null; Prisma rejects a raw null here.
         cancellationPolicy:
           input.cancellationPolicy !== undefined && input.cancellationPolicy !== null
@@ -143,6 +148,7 @@ export class CatalogService {
           );
         }
       }
+      invalidateTenantConversationContext(ctx.tenantId);
       return saved;
     });
   }
@@ -255,6 +261,7 @@ export class CatalogService {
           });
 
       await this.recordAudit(tx, ctx, 'AMENITY_SAVED', 'Amenity', saved.id, before, saved);
+      invalidateTenantConversationContext(ctx.tenantId);
       return saved;
     });
   }
@@ -275,9 +282,32 @@ export class CatalogService {
           409,
         );
       }
+      const [inCombos, inReaders] = await Promise.all([
+        tx.cleaningCombo.count({
+          where: { tenantId: ctx.tenantId, amenityIds: { has: id } },
+        }),
+        tx.reader.count({
+          where: { tenantId: ctx.tenantId, amenityIds: { has: id } },
+        }),
+      ]);
+      if (inCombos > 0) {
+        throw new DomainError(
+          'AMENITY_IN_COMBO',
+          `No se puede eliminar porque forma parte de ${inCombos} combo(s) de limpieza. Elimina primero el combo.`,
+          409,
+        );
+      }
+      if (inReaders > 0) {
+        throw new DomainError(
+          'AMENITY_IN_READER',
+          `No se puede eliminar porque está vinculada a ${inReaders} lector(es) de acceso. Desvincúlala primero.`,
+          409,
+        );
+      }
       await tx.amenityAccessRule.deleteMany({ where: { tenantId: ctx.tenantId, amenityId: id } });
       await tx.amenity.delete({ where: { id } });
       await this.recordAudit(tx, ctx, 'AMENITY_DELETED', 'Amenity', id, existing, null);
+      invalidateTenantConversationContext(ctx.tenantId);
       return { deleted: true };
     });
   }
@@ -320,6 +350,7 @@ export class CatalogService {
           });
 
       await this.recordAudit(tx, ctx, 'ACCESS_RULE_UPDATED', 'AmenityAccessRule', saved.id, before, saved);
+      invalidateTenantConversationContext(ctx.tenantId);
       return saved;
     });
   }
@@ -374,7 +405,37 @@ export class CatalogService {
         },
       });
       await this.recordAudit(tx, ctx, 'CLEANING_COMBO_CREATED', 'CleaningCombo', created.id, null, created);
+      invalidateTenantConversationContext(ctx.tenantId);
       return created;
+    });
+  }
+
+  async updateCleaningCombo(ctx: TenantContext, comboId: string, input: { feeCents: number }) {
+    if (!Number.isInteger(input.feeCents) || input.feeCents <= 0) {
+      throw new DomainError('INVALID_COMBO_FEE', 'La tarifa del combo debe ser mayor a 0.', 422);
+    }
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.cleaningCombo.findFirst({
+        where: { id: comboId, tenantId: ctx.tenantId },
+      });
+      if (!existing) {
+        throw new DomainError('COMBO_NOT_FOUND', 'Combo no encontrado.', 404);
+      }
+      const updated = await tx.cleaningCombo.update({
+        where: { id: existing.id },
+        data: { feeCents: input.feeCents },
+      });
+      await this.recordAudit(
+        tx,
+        ctx,
+        'CLEANING_COMBO_UPDATED',
+        'CleaningCombo',
+        existing.id,
+        existing,
+        updated,
+      );
+      invalidateTenantConversationContext(ctx.tenantId);
+      return updated;
     });
   }
 
@@ -388,6 +449,7 @@ export class CatalogService {
       }
       await tx.cleaningCombo.delete({ where: { id: existing.id } });
       await this.recordAudit(tx, ctx, 'CLEANING_COMBO_DELETED', 'CleaningCombo', existing.id, existing, null);
+      invalidateTenantConversationContext(ctx.tenantId);
       return { deleted: true };
     });
   }

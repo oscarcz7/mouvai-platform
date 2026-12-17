@@ -109,6 +109,11 @@ export class UpdateUnitDto {
   @IsOptionalNotNull()
   @IsBoolean()
   isActive?: boolean;
+
+  /** null lifts any active suspension. */
+  @IsOptional()
+  @IsISO8601()
+  suspendedUntil?: string | null;
 }
 
 export class CreatePersonDto {
@@ -137,6 +142,37 @@ export class CreatePersonDto {
   consentAt?: string;
 }
 
+export class UpdatePersonDto {
+  @IsOptionalNotNull()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  fullName?: string;
+
+  @IsOptionalNotNull()
+  @IsString()
+  @MaxLength(30)
+  nationalId?: string;
+
+  @IsOptionalNotNull()
+  @IsString()
+  @MaxLength(30)
+  waPhone?: string;
+
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(254)
+  email?: string | null;
+
+  @IsOptional()
+  @IsISO8601()
+  consentAt?: string | null;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
 export class CreateOccupancyDto {
   @Matches(UUID_RE, { message: 'personId debe ser un UUID' })
   personId!: string;
@@ -151,6 +187,21 @@ export class CreateOccupancyDto {
   validFrom!: string;
 
   /** null/undefined = ocupación vigente sin fecha de fin. */
+  @IsOptional()
+  @IsISO8601()
+  validTo?: string | null;
+}
+
+export class UpdateOccupancyDto {
+  @IsOptionalNotNull()
+  @IsIn(OCCUPANCY_ROLES)
+  role?: OccupancyRole;
+
+  @IsOptionalNotNull()
+  @IsISO8601()
+  validFrom?: string;
+
+  /** null clears the end date (open-ended occupancy). */
   @IsOptional()
   @IsISO8601()
   validTo?: string | null;

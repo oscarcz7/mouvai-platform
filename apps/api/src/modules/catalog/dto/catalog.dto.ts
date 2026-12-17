@@ -136,6 +136,10 @@ export class UpsertSettingsDto implements UpsertSettingsInput {
   @Max(31)
   monthlyFeeDueDay?: number;
 
+  @IsOptionalNotNull()
+  @IsBoolean()
+  confirmWithCleaningCharge?: boolean;
+
   /** null clears the policy. */
   @IsOptional()
   @IsObject()
@@ -244,6 +248,12 @@ export class CreateCleaningComboDto {
   @Matches(UUID_RE, { each: true, message: 'amenityIds debe contener UUIDs' })
   amenityIds!: string[];
 
+  @IsInt()
+  @Min(1)
+  feeCents!: number;
+}
+
+export class UpdateCleaningComboDto {
   @IsInt()
   @Min(1)
   feeCents!: number;

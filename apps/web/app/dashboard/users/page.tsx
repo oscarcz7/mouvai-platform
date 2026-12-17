@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Info, Pencil, Trash2, UserCog } from 'lucide-react';
+import { Pencil, Plus, Trash2, UserCog } from 'lucide-react';
 import { StatusBadge } from '@noah/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { ApiClientError, authApi, type StaffProfile, type StaffTenant } from '../../../lib/api/auth';
@@ -18,8 +18,7 @@ export default function StaffUsersPage() {
   const { token, me, apiFetch } = useDashboard();
   const [users, setUsers] = useState<StaffProfile[]>([]);
   const [availableTenants, setAvailableTenants] = useState<StaffTenant[]>([]);
-  // Staff onboarding is script-only (no e-mail delivery): the dashboard only edits existing users.
-  const [drawer, setDrawer] = useState<'none' | 'edit'>('none');
+  const [drawer, setDrawer] = useState<'none' | 'invite' | 'edit'>('none');
   const [editing, setEditing] = useState<StaffProfile | null>(null);
 
   const [email, setEmail] = useState('');
@@ -55,6 +54,16 @@ export default function StaffUsersPage() {
     void loadData();
   }, [loadData]);
 
+  function openInvite() {
+    setEditing(null);
+    setEmail('');
+    setFullName('');
+    setRole(isSuperAdmin ? 'ADMIN' : 'ACCOUNTANT');
+    setSelectedTenantIds(availableTenants.length === 1 ? [availableTenants[0]!.id] : []);
+    setError(null);
+    setDrawer('invite');
+  }
+
   function openEdit(u: StaffProfile) {
     setEditing(u);
     setEmail(u.email);
@@ -80,7 +89,15 @@ export default function StaffUsersPage() {
     }
     setSaving(true);
     try {
-      if (editing) {
+      if (drawer === 'invite') {
+        await authApi.inviteStaffUser(token, {
+          email: email.trim().toLowerCase(),
+          fullName: fullName.trim(),
+          role,
+          tenantIds: role === 'SUPERADMIN' ? [] : selectedTenantIds,
+        });
+        setToast(`Invitación enviada a ${email.trim()}.`);
+      } else if (editing) {
         await authApi.updateStaffUser(token, editing.id, {
           fullName,
           role,
@@ -132,19 +149,17 @@ export default function StaffUsersPage() {
             : 'Edita los accesos de Contadores y Guardias de los edificios que administras, o desactívalos.'
         }
         icon={UserCog}
+        actions={
+          canManageUsers && (
+            <button type="button" className="h-btn-dark" onClick={openInvite}>
+              <Plus size={15} /> {isSuperAdmin ? 'Invitar administrador' : 'Invitar usuario'}
+            </button>
+          )
+        }
       />
 
       {toast && <HabitatToast type="ok" text={toast} onClose={() => setToast(null)} />}
       {pageError && <HabitatToast type="err" text={pageError} onClose={() => setPageError(null)} />}
-
-      {canManageUsers && (
-        <div className="h-panel" style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '13px' }}>
-          <Info size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <span>
-            Los usuarios nuevos se crean con el script <code>pnpm --filter @noah/api staff:create</code> (ver README).
-          </span>
-        </div>
-      )}
 
       {!canManageUsers ? (
         <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
@@ -233,11 +248,11 @@ export default function StaffUsersPage() {
 
       <HabitatDrawer
         open={drawer !== 'none'}
-        title={`Editar accesos de ${editing?.fullName ?? ''}`}
+        title={drawer === 'invite' ? 'Invitar usuario de staff' : `Editar accesos de ${editing?.fullName ?? ''}`}
         subtitle={
           isSuperAdmin
             ? 'Selecciona el rol y los edificios que este usuario administrará.'
-            : 'Solo puedes crear Contadores o Guardias y asignar edificios bajo tu administración.'
+            : 'Solo puedes invitar o editar Contadores y Guardias para los edificios bajo tu administración.'
         }
         onClose={() => setDrawer('none')}
         width={460}
@@ -252,7 +267,7 @@ export default function StaffUsersPage() {
             <input
               type="email"
               required
-              disabled
+              disabled={drawer === 'edit'}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="h-input"

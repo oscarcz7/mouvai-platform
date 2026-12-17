@@ -30,7 +30,8 @@ interface ReportSummary {
 }
 
 export default function AuditPage() {
-  const { tenantId, tenantTimezone, apiFetch } = useDashboard();
+  const { me, tenantId, tenantTimezone, apiFetch } = useDashboard();
+  const activeTenantCode = me.tenants.find((t) => t.id === tenantId)?.code ?? 'edificio';
   const [logs, setLogs] = useState<AuditRow[]>([]);
   const [summary, setSummary] = useState<ReportSummary | null>(null);
 
@@ -61,7 +62,7 @@ export default function AuditPage() {
             className="h-btn-dark"
             onClick={() =>
               downloadCsv(
-                'auditoria-noah.csv',
+                `auditoria-${activeTenantCode}.csv`,
                 ['Fecha', 'Acción', 'Entidad', 'Actor', 'Canal'],
                 logs.map((l) => [l.createdAt, l.action, l.entity, l.actorType, l.channel]),
               )
@@ -131,7 +132,7 @@ export default function AuditPage() {
         <table>
           <thead>
             <tr>
-              <th>Fecha (Ecuador)</th>
+              <th>Fecha</th>
               <th>Acción</th>
               <th>Entidad</th>
               <th>Canal</th>
