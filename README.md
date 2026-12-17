@@ -1,6 +1,6 @@
-# Plataforma de Gestión Residencial — Edificio NOAH
+# mouvAI — Plataforma de Gestión Residencial Multi-Edificio
 
-Plataforma SaaS multi-edificio: dashboard administrativo, acceso por QR con lectores Hikvision y bot de WhatsApp con agentes de IA. Piloto: Edificio NOAH (Grupo Baluarte).
+Plataforma SaaS multi-edificio impulsada por IA: dashboard administrativo, repositorio documental con onboarding asistido por IA, acceso por QR con lectores Hikvision y bot de WhatsApp. Piloto inicial: Edificio NOAH (Grupo Baluarte).
 
 **Para empezar, sigan [`GETTING_STARTED.md`](GETTING_STARTED.md).**
 
@@ -33,13 +33,13 @@ El dashboard lo usan tres roles de staff (administración, contabilidad y guardi
 
 ```bash
 # Crear usuario (la contraseña temporal se muestra una sola vez; 2FA obligatoria en el primer ingreso)
-pnpm --filter @noah/api staff:create -- --email ana@ejemplo.com --name "Ana Pérez" --role ADMIN --tenant noah
+pnpm --filter @mouvai/api staff:create -- --email ana@ejemplo.com --name "Ana Pérez" --role ADMIN --tenant noah
 
 # Perdió el teléfono del autenticador: restablece 2FA y cierra sus sesiones
-pnpm --filter @noah/api staff:reset-2fa -- --email ana@ejemplo.com
+pnpm --filter @mouvai/api staff:reset-2fa -- --email ana@ejemplo.com
 
 # Olvidó la contraseña: genera una temporal nueva y cierra sus sesiones
-pnpm --filter @noah/api staff:reset-password -- --email ana@ejemplo.com
+pnpm --filter @mouvai/api staff:reset-password -- --email ana@ejemplo.com
 ```
 
 Roles: `SUPERADMIN` (consola SaaS, sin `--tenant`), `ADMIN`, `ACCOUNTANT`, `GUARD`. Cada acción queda en `staff_auth_audits`. Entrega la contraseña temporal por un canal seguro.

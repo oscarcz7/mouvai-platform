@@ -3,7 +3,7 @@ import {
   type OccupancyRecord,
   type OccupancyRole,
   type RejectionCode,
-} from '@noah/domain';
+} from '@mouvai/domain';
 
 export interface RuleTenantSettings {
   readonly depositRequiredCents: number;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REJECTION_CODES } from '@noah/domain';
+import { REJECTION_CODES } from '@mouvai/domain';
 import { calculateParkingOvertime, evaluateReservation, type EvaluationInput } from './index.js';
 
 const TZ = 'America/Guayaquil';

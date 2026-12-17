@@ -22,7 +22,7 @@ ALTER TABLE "wa_conversation_states" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "wa_conversation_states"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-GRANT SELECT, INSERT, UPDATE, DELETE ON "wa_conversation_states" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "wa_conversation_states" TO mouvai_app;
 
 -- Building manual & bylaws chunks with generated Spanish tsvector for zero-cost RAG.
 CREATE TABLE "tenant_manual_chunks" (
@@ -50,4 +50,4 @@ ALTER TABLE "tenant_manual_chunks" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "tenant_manual_chunks"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_manual_chunks" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_manual_chunks" TO mouvai_app;

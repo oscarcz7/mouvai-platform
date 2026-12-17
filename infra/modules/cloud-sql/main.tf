@@ -8,7 +8,7 @@ variable "enable_pitr" {
 }
 
 resource "google_sql_database_instance" "this" {
-  name             = "noah-pg-${var.env}"
+  name             = "mouvai-pg-${var.env}"
   project          = var.project_id
   region           = var.region
   database_version = "POSTGRES_16"
@@ -23,7 +23,7 @@ resource "google_sql_database_instance" "this" {
     }
 
     user_labels = {
-      app        = "noah-platform"
+      app        = "mouvai-platform"
       env        = var.env
       managed_by = "terraform"
     }
@@ -32,8 +32,8 @@ resource "google_sql_database_instance" "this" {
   deletion_protection = var.env == "prd"
 }
 
-resource "google_sql_database" "noah" {
-  name     = "noah"
+resource "google_sql_database" "mouvai" {
+  name     = "mouvai"
   project  = var.project_id
   instance = google_sql_database_instance.this.name
 }

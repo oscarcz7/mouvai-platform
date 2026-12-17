@@ -8,7 +8,7 @@ terraform {
   }
   backend "gcs" {
     # Configure via -backend-config="bucket=<ops-project>-tfstate"
-    prefix = "noah/prd"
+    prefix = "mouvai/prd"
   }
 }
 
@@ -22,7 +22,7 @@ variable "web_image" { type = string }
 variable "web_url" {
   type        = string
   default     = ""
-  description = "Dominio propio del dashboard (ej. https://app.edificionoah.com). Si se deja vacio, usa la URL *.run.app."
+  description = "Dominio propio del dashboard (ej. https://app.mouvai.com). Si se deja vacio, usa la URL *.run.app."
 }
 variable "cookie_same_site" {
   type        = string
@@ -35,13 +35,13 @@ provider "google" {
   region  = var.region
 }
 
-resource "google_artifact_registry_repository" "noah" {
+resource "google_artifact_registry_repository" "mouvai" {
   location      = var.region
-  repository_id = "noah"
+  repository_id = "mouvai"
   format        = "DOCKER"
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = "prd"
     managed_by = "terraform"
   }
@@ -49,12 +49,12 @@ resource "google_artifact_registry_repository" "noah" {
 
 resource "google_service_account" "api_runtime" {
   account_id   = "api-runtime"
-  display_name = "NOAH API Runtime (prd)"
+  display_name = "mouvAI API Runtime (prd)"
 }
 
 resource "google_service_account" "web_runtime" {
   account_id   = "web-runtime"
-  display_name = "NOAH Web Runtime (prd)"
+  display_name = "mouvAI Web Runtime (prd)"
 }
 
 resource "google_project_iam_member" "api_cloudsql" {
@@ -108,7 +108,7 @@ module "web" {
   project_id            = var.project_id
   region                = var.region
   env                   = "prd"
-  name                  = "noah-web"
+  name                  = "mouvai-web"
   image                 = var.web_image
   service_account_email = google_service_account.web_runtime.email
   min_instances         = 0
@@ -125,7 +125,7 @@ module "api" {
   project_id               = var.project_id
   region                   = var.region
   env                      = "prd"
-  name                     = "noah-api"
+  name                     = "mouvai-api"
   image                    = var.api_image
   service_account_email    = google_service_account.api_runtime.email
   min_instances            = 1
@@ -163,12 +163,12 @@ module "api" {
 }
 
 resource "google_cloud_run_v2_job" "api_migrate" {
-  name     = "noah-api-migrate"
+  name     = "mouvai-api-migrate"
   location = var.region
   project  = var.project_id
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = "prd"
     managed_by = "terraform"
   }

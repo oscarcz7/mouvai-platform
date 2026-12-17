@@ -1,7 +1,7 @@
 ﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Instala NOAH Edge Gateway como tarea de inicio automático en Windows (corre 24/7 como SYSTEM).
+  Instala mouvAI Edge Gateway como tarea de inicio automático en Windows (corre 24/7 como SYSTEM).
 .NOTES
   Cuenta de ejecución: se mantiene SYSTEM porque el Programador de tareas no admite cuentas
   virtuales (NT SERVICE\...) y una cuenta local dedicada exige gestionar su contraseña.
@@ -13,15 +13,15 @@
   Recomendado en producción: usar Linux (install-linux.sh), que corre con usuario dedicado y systemd endurecido.
 .USAGE
   Clic derecho en PowerShell -> "Ejecutar como administrador":
-    cd C:\noah-gateway
+    cd C:\mouvai-gateway
     powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
 #>
 
 $ErrorActionPreference = "Stop"
 $InstallDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$TaskName = "NoahEdgeGateway"
+$TaskName = "MouvaiEdgeGateway"
 
-Write-Host "=== Instalador NOAH Edge Gateway (Windows) ===" -ForegroundColor Cyan
+Write-Host "=== Instalador mouvAI Edge Gateway (Windows) ===" -ForegroundColor Cyan
 
 # 1. Verificar Node.js >= 22
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
@@ -123,7 +123,7 @@ Register-ScheduledTask `
   -Trigger $trigger `
   -Principal $principal `
   -Settings $settings `
-  -Description "NOAH Edge Gateway - Sincronizacion de pases QR con lectores Hikvision" | Out-Null
+  -Description "mouvAI Edge Gateway - Sincronizacion de pases QR con lectores Hikvision" | Out-Null
 
 Start-ScheduledTask -TaskName $TaskName
 

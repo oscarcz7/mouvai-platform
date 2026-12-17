@@ -23,4 +23,4 @@ CREATE POLICY "tenant_isolation" ON "payment_proof_files"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON "payment_proof_files" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "payment_proof_files" TO mouvai_app;

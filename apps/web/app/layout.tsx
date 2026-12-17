@@ -1,9 +1,10 @@
 import type { Metadata, Viewport } from 'next';
-import '@noah/ui/tokens.css';
+import '@mouvai/ui/tokens.css';
+import { PLATFORM_NAME } from '../lib/brand';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'NOAH — Plataforma de Gestión Residencial',
+  title: `${PLATFORM_NAME} — Plataforma de Gestión Residencial`,
   description: 'Gestiona edificios, residentes, reservas, finanzas y garita desde un solo panel.',
 };
 

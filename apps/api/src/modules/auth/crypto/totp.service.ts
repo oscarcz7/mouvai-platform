@@ -1,3 +1,4 @@
+import { getPlatformName } from '../../../common/brand.js';
 import { Injectable } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
@@ -86,7 +87,7 @@ export class TotpService {
     return matched;
   }
 
-  buildOtpAuthUri(email: string, secret: string, issuer = 'Plataforma NOAH'): string {
+  buildOtpAuthUri(email: string, secret: string, issuer = getPlatformName()): string {
     const label = encodeURIComponent(`${issuer}:${email}`);
     const encodedIssuer = encodeURIComponent(issuer);
     return `otpauth://totp/${label}?secret=${secret}&issuer=${encodedIssuer}&algorithm=SHA1&digits=${DIGITS}&period=${STEP_SECONDS}`;

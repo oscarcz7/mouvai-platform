@@ -1,4 +1,4 @@
-import { formatUsdCents } from '@noah/domain';
+import { formatUsdCents } from '@mouvai/domain';
 import { STATUS_MAP } from './status.js';
 
 export * from './status.js';

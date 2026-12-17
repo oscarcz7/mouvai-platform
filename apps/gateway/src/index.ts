@@ -7,16 +7,16 @@ function main() {
     config = loadConfig(process.env);
   } catch (err) {
     const msg = err instanceof ConfigError ? err.message : String(err);
-    console.error(`[NOAH Edge Gateway] Configuración inválida: ${msg}`);
+    console.error(`[mouvAI Edge Gateway] Configuración inválida: ${msg}`);
     process.exit(1);
   }
 
   if (config.mode === 'hikvision' && !config.hikPass) {
-    console.warn('[NOAH Edge Gateway] Advertencia: HIKVISION_PASS está vacío.');
+    console.warn('[mouvAI Edge Gateway] Advertencia: HIKVISION_PASS está vacío.');
   }
 
   console.log(
-    `[NOAH Edge Gateway] Iniciado | mode=${config.mode} | api=${config.apiUrl} | poll=${config.pollMs}ms` +
+    `[mouvAI Edge Gateway] Iniciado | mode=${config.mode} | api=${config.apiUrl} | poll=${config.pollMs}ms` +
       ` | heartbeat=${config.heartbeatMs}ms | timeout=${config.httpTimeoutMs}ms` +
       ` | readers=${config.allowlist.length} | remoteOpen=${config.allowRemoteOpen}`,
   );
@@ -30,7 +30,7 @@ function main() {
     if (stopping) return;
     stopping = true;
     gateway.stop();
-    console.log(`[NOAH Edge Gateway] Señal ${signal} recibida. Cerrando...`);
+    console.log(`[mouvAI Edge Gateway] Señal ${signal} recibida. Cerrando...`);
     const waitExit = setInterval(() => {
       if (!gateway.isBusy) {
         clearInterval(waitExit);

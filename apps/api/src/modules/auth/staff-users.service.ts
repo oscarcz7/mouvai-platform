@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type StaffRole } from '@noah/domain';
+import { DomainError, generateUuidV7, type StaffRole } from '@mouvai/domain';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';

@@ -3,9 +3,9 @@
  * national IDs (last 4 digits only) for persons and visits, tenant by tenant (RLS-safe).
  * Idempotent: safe to run several times. Never prints personal data.
  *
- *   pnpm --filter @noah/api rehash:national-ids
+ *   pnpm --filter @mouvai/api rehash:national-ids
  */
-import { maskNationalId } from '@noah/domain';
+import { maskNationalId } from '@mouvai/domain';
 import { PrismaService } from '../common/prisma/prisma.service.js';
 import { FieldEncryptionService } from '../modules/auth/crypto/field-encryption.service.js';
 

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Download, Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { type AmenityReservationPolicy } from '@noah/domain';
-import { Money } from '@noah/ui';
+import { type AmenityReservationPolicy } from '@mouvai/domain';
+import { Money } from '@mouvai/ui';
 import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { getAmenityModeMeta } from '../../../lib/labels';
 import {

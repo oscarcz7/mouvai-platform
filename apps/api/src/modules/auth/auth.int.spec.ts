@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DomainError, generateUuidV7 } from '@noah/domain';
+import { DomainError, generateUuidV7 } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AuthService } from './auth.service.js';
 import { FieldEncryptionService } from './crypto/field-encryption.service.js';

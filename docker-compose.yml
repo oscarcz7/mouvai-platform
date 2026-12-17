@@ -1,21 +1,21 @@
 services:
   db:
     image: pgvector/pgvector:pg16
-    container_name: noah-db
+    container_name: mouvai-db
     environment:
-      POSTGRES_DB: noah
-      POSTGRES_USER: noah_owner
-      POSTGRES_PASSWORD: noah_owner
+      POSTGRES_DB: mouvai
+      POSTGRES_USER: mouvai_owner
+      POSTGRES_PASSWORD: mouvai_owner
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - noah-db-data:/var/lib/postgresql/data
+      - mouvai-db-data:/var/lib/postgresql/data
       - ./infra/local/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U noah_owner -d noah"]
+      test: ["CMD-SHELL", "pg_isready -U mouvai_owner -d mouvai"]
       interval: 5s
       timeout: 3s
       retries: 10
 
 volumes:
-  noah-db-data:
+  mouvai-db-data:

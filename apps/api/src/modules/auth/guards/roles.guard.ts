@@ -6,7 +6,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type StaffRole } from '@noah/domain';
+import { type StaffRole } from '@mouvai/domain';
 import {
   ALLOW_PENDING_2FA_KEY,
   type AuthenticatedStaffUser,

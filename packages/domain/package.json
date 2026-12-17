@@ -1,5 +1,5 @@
 {
-  "name": "@noah/domain",
+  "name": "@mouvai/domain",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,7 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:int": "echo \"no integration tests in @noah/domain\""
+    "test:int": "echo \"no integration tests in @mouvai/domain\""
   },
   "devDependencies": {
     "typescript": "^5.6.0",

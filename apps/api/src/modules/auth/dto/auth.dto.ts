@@ -10,7 +10,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { type StaffRole } from '@noah/domain';
+import { type StaffRole } from '@mouvai/domain';
 
 const STAFF_ROLES: StaffRole[] = ['SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD'];
 

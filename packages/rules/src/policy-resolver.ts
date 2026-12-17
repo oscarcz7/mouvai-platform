@@ -3,7 +3,7 @@ import {
   type PolicyPriceDecreaseHandling,
   type PolicyRefundHandling,
   type ResolvedAmenityPolicy,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import { type RuleAmenity, type RuleTenantSettings } from './types.js';
 
 function normalizeRefundHandling(raw: unknown): PolicyRefundHandling | undefined {

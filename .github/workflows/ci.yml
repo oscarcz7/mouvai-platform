@@ -18,16 +18,16 @@ jobs:
       postgres:
         image: pgvector/pgvector:pg16
         env:
-          POSTGRES_DB: noah
-          POSTGRES_USER: noah_owner
-          POSTGRES_PASSWORD: noah_owner
+          POSTGRES_DB: mouvai
+          POSTGRES_USER: mouvai_owner
+          POSTGRES_PASSWORD: mouvai_owner
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U noah_owner -d noah"
+          --health-cmd "pg_isready -U mouvai_owner -d mouvai"
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
-      DATABASE_URL: postgresql://noah_app:noah_app@localhost:5432/noah
-      DATABASE_MIGRATION_URL: postgresql://noah_owner:noah_owner@localhost:5432/noah
+      DATABASE_URL: postgresql://mouvai_app:mouvai_app@localhost:5432/mouvai
+      DATABASE_MIGRATION_URL: postgresql://mouvai_owner:mouvai_owner@localhost:5432/mouvai
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -36,13 +36,13 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - name: Preparar base de datos de pruebas
-        run: PGPASSWORD=noah_owner psql -h localhost -U noah_owner -d noah -f infra/local/init.sql
+        run: PGPASSWORD=mouvai_owner psql -h localhost -U mouvai_owner -d mouvai -f infra/local/init.sql
       - name: Instalar dependencias
         run: pnpm install --frozen-lockfile
       - name: Generar cliente Prisma y aplicar migraciones
         run: |
-          pnpm --filter @noah/api db:generate
-          DATABASE_URL="${DATABASE_MIGRATION_URL}" pnpm --filter @noah/api prisma migrate deploy
+          pnpm --filter @mouvai/api db:generate
+          DATABASE_URL="${DATABASE_MIGRATION_URL}" pnpm --filter @mouvai/api prisma migrate deploy
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm typecheck

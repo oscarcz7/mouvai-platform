@@ -1,4 +1,4 @@
-import { REJECTION_CODES, resolveEffectiveRole, type ResolvedAmenityPolicy } from '@noah/domain';
+import { REJECTION_CODES, resolveEffectiveRole, type ResolvedAmenityPolicy } from '@mouvai/domain';
 import { resolveAmenityPolicy } from './policy-resolver.js';
 import {
   getLocalDateParts,

@@ -17,7 +17,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { type OccupancyRole } from '@noah/domain';
+import { type OccupancyRole } from '@mouvai/domain';
 import { type ImportRowInput } from '../cadastre.service.js';
 
 /** Any UUID version (platform ids are UUIDv7). */

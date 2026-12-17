@@ -16,7 +16,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { type OccupancyRole } from '@noah/domain';
+import { type OccupancyRole } from '@mouvai/domain';
 import {
   OCCUPANCY_ROLES,
   UpsertAmenityDto,

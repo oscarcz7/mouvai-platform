@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, maskNationalId, type TenantContext } from '@noah/domain';
-import { calculateParkingOvertime } from '@noah/rules';
+import { DomainError, generateUuidV7, maskNationalId, type TenantContext } from '@mouvai/domain';
+import { calculateParkingOvertime } from '@mouvai/rules';
 import { computeParkingLiveStatus } from './parking-live.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { FieldEncryptionService } from '../auth/crypto/field-encryption.service.js';

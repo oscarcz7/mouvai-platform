@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { StatusBadge } from '@noah/ui';
+import { StatusBadge } from '@mouvai/ui';
 
 export default function HomePage() {
   return (

@@ -13,7 +13,7 @@ Esta guía lleva al equipo desde cero hasta tener la Fase 0 (base técnica) en m
 | Organización o cuenta de GitHub de la empresa | Repositorio, CI/CD, aprobaciones | Líder técnico |
 | Cuenta de facturación de Google Cloud con tarjeta corporativa | Proyectos de staging y producción | Gerencia |
 | Cuenta de Sentry (plan gratuito para empezar) | Errores de api y web | Líder técnico |
-| Dominio (por ejemplo `plataforma-noah.com`) | `app.` y `api.` | Gerencia |
+| Dominio (por ejemplo `mouvai.com`) | `app.` y `api.` | Gerencia |
 | Antigravity instalado por cada desarrollador | Desarrollo con agentes | Cada desarrollador |
 
 ## Paso 2 · Software en cada equipo
@@ -48,7 +48,7 @@ specify --help
 El orden importa: primero Spec Kit, después este paquete, para que nuestra constitución reemplace la plantilla vacía.
 
 ```bash
-mkdir noah-platform && cd noah-platform
+mkdir mouvai-platform && cd mouvai-platform
 git init -b main
 
 # Inicializar Spec Kit con la integración de Antigravity
@@ -84,7 +84,7 @@ Primer commit y subida a GitHub:
 ```bash
 git add .
 git commit -m "chore: bootstrap repository with spec kit and project context"
-git remote add origin git@github.com:<org>/noah-platform.git
+git remote add origin git@github.com:<org>/mouvai-platform.git
 git push -u origin main
 ```
 
@@ -113,12 +113,12 @@ gcloud auth login
 gcloud billing accounts list    # anotar el ID de la cuenta de facturación
 
 # Ajusten los IDs si ya existen (son globales)
-for P in noah-platform-ops noah-platform-stg noah-platform-prd; do
+for P in mouvai-platform-ops mouvai-platform-stg mouvai-platform-prd; do
   gcloud projects create $P
   gcloud billing projects link $P --billing-account=XXXXXX-XXXXXX-XXXXXX
 done
 
-for P in noah-platform-stg noah-platform-prd; do
+for P in mouvai-platform-stg mouvai-platform-prd; do
   gcloud services enable run.googleapis.com sqladmin.googleapis.com \
     secretmanager.googleapis.com artifactregistry.googleapis.com \
     storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com \
@@ -128,7 +128,7 @@ done
 
 gcloud services enable storage.googleapis.com iam.googleapis.com \
   iamcredentials.googleapis.com sts.googleapis.com \
-  cloudresourcemanager.googleapis.com --project noah-platform-ops
+  cloudresourcemanager.googleapis.com --project mouvai-platform-ops
 ```
 
 Además, en la consola: **Facturación → Presupuestos y alertas** → un presupuesto mensual por proyecto con alertas al 50 %, 90 % y 100 %.
@@ -204,6 +204,6 @@ Cuando 002 y 003 estén en implementación, pidan al agente redactar los briefs 
 | `specify init` no reconoce `agy` | Versión de Spec Kit antigua | Actualizar al último tag o usar `specify integration install agy` |
 | Antigravity no aplica las reglas del proyecto | No cargó `AGENTS.md` | Agregar la regla de workspace del Paso 7 |
 | Las consultas devuelven vacío en local | Falta fijar el tenant (`withTenant`) | Revisar el skill `prisma-multitenant` |
-| `permission denied` en tablas con el usuario `noah_app` | Tablas creadas por otro usuario | Ejecutar migraciones con `DATABASE_MIGRATION_URL` (usuario `noah_owner`) |
-| El volumen local no tiene el usuario `noah_app` | `init.sql` solo corre al crear el volumen | `docker compose down -v && docker compose up -d` |
+| `permission denied` en tablas con el usuario `mouvai_app` | Tablas creadas por otro usuario | Ejecutar migraciones con `DATABASE_MIGRATION_URL` (usuario `mouvai_owner`) |
+| El volumen local no tiene el usuario `mouvai_app` | `init.sql` solo corre al crear el volumen | `docker compose down -v && docker compose up -d` |
 | CI falla en `pnpm install --frozen-lockfile` | Falta `pnpm-lock.yaml` | Versionar el lockfile tras la primera instalación |

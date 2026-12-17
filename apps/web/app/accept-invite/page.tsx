@@ -14,7 +14,7 @@ export default function AcceptInvitePage() {
       successText="Cuenta activada. Redirigiendo a la configuración de verificación en dos pasos…"
       onSubmit={async (token, password) => {
         const res = await authApi.acceptInvite(token, password);
-        sessionStorage.setItem('noah_setup_token', res.setupToken);
+        sessionStorage.setItem('mouvai_setup_token', res.setupToken);
         router.replace('/setup-2fa');
       }}
     />

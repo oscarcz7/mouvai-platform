@@ -6,7 +6,7 @@ import {
   normalizeEcuadorPhone,
   type OccupancyRole,
   type TenantContext,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import { PrismaService } from '../common/prisma/prisma.service.js';
 import { FieldEncryptionService } from '../modules/auth/crypto/field-encryption.service.js';
 import {

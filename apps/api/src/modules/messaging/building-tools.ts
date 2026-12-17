@@ -1,5 +1,5 @@
-import { DomainError, type TenantContext } from '@noah/domain';
-import { zonedLocalToUtc } from '@noah/rules';
+import { DomainError, type TenantContext } from '@mouvai/domain';
+import { zonedLocalToUtc } from '@mouvai/rules';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { BillingService } from '../billing/billing.service.js';
@@ -23,8 +23,8 @@ import {
 } from './reservation-tools.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
 
-export const CONFIRM_BUTTON_ID = 'noah_confirm';
-export const CANCEL_BUTTON_ID = 'noah_cancel';
+export const CONFIRM_BUTTON_ID = 'mouvai_confirm';
+export const CANCEL_BUTTON_ID = 'mouvai_cancel';
 
 const CONFIRM_CANCEL_BUTTONS: InteractiveButtonOption[] = [
   { id: CONFIRM_BUTTON_ID, title: 'Confirmar' },

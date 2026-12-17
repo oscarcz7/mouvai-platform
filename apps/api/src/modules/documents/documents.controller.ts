@@ -10,7 +10,7 @@ import {
   Post,
   Res,
 } from '@nestjs/common';
-import { type TenantContext } from '@noah/domain';
+import { type TenantContext } from '@mouvai/domain';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';
 
 interface DownloadResponse {

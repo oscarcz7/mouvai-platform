@@ -7,7 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { type TenantContext } from '@noah/domain';
+import { type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../../common/prisma/prisma.service.js';
 import { AuthService } from '../auth.service.js';
 import {
@@ -140,6 +140,6 @@ export class AuthGuard implements CanActivate {
     if (raw && raw.startsWith('Bearer ')) {
       return raw.slice(7).trim();
     }
-    return req.cookies?.['noah_access'];
+    return req.cookies?.['mouvai_access'];
   }
 }

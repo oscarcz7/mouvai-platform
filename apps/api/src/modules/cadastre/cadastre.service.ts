@@ -8,7 +8,7 @@ import {
   type OccupancyRole,
   resolveEffectiveRole,
   type TenantContext,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { FieldEncryptionService } from '../auth/crypto/field-encryption.service.js';

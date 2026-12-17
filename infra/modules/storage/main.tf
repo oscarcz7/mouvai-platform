@@ -10,7 +10,7 @@ resource "google_storage_bucket" "files" {
   public_access_prevention    = "enforced"
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = var.env
     managed_by = "terraform"
   }

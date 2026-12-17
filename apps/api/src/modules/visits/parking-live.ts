@@ -1,4 +1,4 @@
-import { calculateParkingOvertime } from '@noah/rules';
+import { calculateParkingOvertime } from '@mouvai/rules';
 
 export interface ParkingLiveConfig {
   freeMinutes: number;

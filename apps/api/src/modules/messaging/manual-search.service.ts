@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { generateUuidV7, type TenantContext } from '@noah/domain';
+import { generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 
 export interface ManualChunkInput {

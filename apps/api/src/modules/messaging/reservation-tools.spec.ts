@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 import { createReservationTools, PendingBookingStore, type Resident } from './reservation-tools.js';
 
 // 1x1 transparent PNG, base64.

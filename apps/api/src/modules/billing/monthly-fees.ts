@@ -1,4 +1,4 @@
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 import { monthKeyInZone, monthlyFeeDueDate } from '../../common/time/zoned-time.js';
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;

@@ -1,5 +1,5 @@
 {
-  "name": "@noah/gateway",
+  "name": "@mouvai/gateway",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,8 +11,8 @@
     "lint": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:int": "echo \"no integration tests in @noah/gateway\"",
-    "test:e2e": "echo \"no e2e tests in @noah/gateway\"",
+    "test:int": "echo \"no integration tests in @mouvai/gateway\"",
+    "test:e2e": "echo \"no e2e tests in @mouvai/gateway\"",
     "poc:hikvision": "tsx --env-file=../../.env src/poc-hikvision.ts"
   },
   "devDependencies": {

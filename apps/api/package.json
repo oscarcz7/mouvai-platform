@@ -1,5 +1,5 @@
 {
-  "name": "@noah/api",
+  "name": "@mouvai/api",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -27,8 +27,8 @@
     "@nestjs/common": "^11.2.12",
     "@nestjs/core": "^11.2.12",
     "@nestjs/platform-express": "^11.2.12",
-    "@noah/domain": "workspace:*",
-    "@noah/rules": "workspace:*",
+    "@mouvai/domain": "workspace:*",
+    "@mouvai/rules": "workspace:*",
     "@prisma/client": "^5.22.0",
     "@sentry/node": "^11.19.0",
     "argon2": "^0.41.1",

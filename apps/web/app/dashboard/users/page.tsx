@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Trash2, UserCog } from 'lucide-react';
-import { StatusBadge } from '@noah/ui';
+import { StatusBadge } from '@mouvai/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { ApiClientError, authApi, type StaffProfile, type StaffTenant } from '../../../lib/api/auth';
 import { useDashboard } from '../../../lib/dashboard-context';

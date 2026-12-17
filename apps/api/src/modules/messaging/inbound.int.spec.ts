@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { generateUuidV7, type TenantContext } from '@noah/domain';
+import { generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { InboundService } from './inbound.service.js';
 

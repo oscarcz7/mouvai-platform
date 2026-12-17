@@ -7,7 +7,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LABEL="com.noah.gateway"
+LABEL="com.mouvai.gateway"
 PLIST_FILE="/Library/LaunchDaemons/${LABEL}.plist"
 NODE_BIN="$(command -v node || true)"
 

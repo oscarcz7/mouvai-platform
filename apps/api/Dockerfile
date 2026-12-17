@@ -12,8 +12,8 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* turbo.json tsconfig.base.j
 COPY packages ./packages
 COPY apps/api ./apps/api
 RUN pnpm install --frozen-lockfile
-RUN pnpm --filter @noah/api db:generate && pnpm --filter @noah/api... build
-RUN pnpm --filter @noah/api deploy --prod /prod/api
+RUN pnpm --filter @mouvai/api db:generate && pnpm --filter @mouvai/api... build
+RUN pnpm --filter @mouvai/api deploy --prod /prod/api
 # `pnpm deploy` produces a fresh node_modules without the generated client: generate it
 # there so @prisma/client is initialized at runtime. The prisma CLI is a prod dependency so
 # the migration job runs offline (no npx download).
@@ -24,9 +24,9 @@ WORKDIR /app
 ENV NODE_ENV=production
 # The system user has no home directory; give tools a writable HOME.
 ENV HOME=/tmp
-RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 --ingroup nodejs noah
-COPY --from=build --chown=noah:nodejs /prod/api ./
-COPY --from=build --chown=noah:nodejs /app/apps/api/dist ./dist
-USER noah
+RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 --ingroup nodejs mouvai
+COPY --from=build --chown=mouvai:nodejs /prod/api ./
+COPY --from=build --chown=mouvai:nodejs /app/apps/api/dist ./dist
+USER mouvai
 EXPOSE 8080
 CMD ["node", "dist/main.js"]

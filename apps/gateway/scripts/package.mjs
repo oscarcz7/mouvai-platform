@@ -8,7 +8,7 @@ const gatewayDir = path.resolve(__dirname, '..');
 const distDir = path.join(gatewayDir, 'dist');
 const packagingDir = path.join(gatewayDir, 'packaging');
 const outDir = path.join(gatewayDir, 'out');
-const bundleName = 'noah-gateway';
+const bundleName = 'mouvai-gateway';
 const bundleDir = path.join(outDir, bundleName);
 
 const pkg = JSON.parse(readFileSync(path.join(gatewayDir, 'package.json'), 'utf8'));
@@ -62,7 +62,7 @@ try {
   console.warn('[package] Comando "tar" no disponible; se omite .tar.gz');
 }
 
-console.log(`\n[NOAH Gateway] Empaquetado listo en:`);
+console.log(`\n[mouvAI Gateway] Empaquetado listo en:`);
 console.log(`  Carpeta: ${bundleDir}`);
 console.log(`  ZIP:     ${zipPath}`);
 console.log(`  TAR.GZ:  ${tarPath}`);

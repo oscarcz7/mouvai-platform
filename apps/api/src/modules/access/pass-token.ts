@@ -13,7 +13,7 @@ function getSigningSecret(): string {
   return (
     process.env['PASS_SIGNING_SECRET'] ||
     process.env['JWT_SECRET'] ||
-    'dev-noah-pass-signing-secret-change-me'
+    'dev-mouvai-pass-signing-secret-change-me'
   );
 }
 

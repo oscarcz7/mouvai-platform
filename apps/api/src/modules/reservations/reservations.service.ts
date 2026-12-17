@@ -5,7 +5,7 @@ import {
   REJECTION_MESSAGES_ES,
   type AmenityReservationPolicy,
   type TenantContext,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import {
   evaluateCancellation,
   evaluateModification,
@@ -16,7 +16,7 @@ import {
   type RuleAmenity,
   type RuleAmenityDaySchedule,
   type RuleTenantSettings,
-} from '@noah/rules';
+} from '@mouvai/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from '../access/access.service.js';

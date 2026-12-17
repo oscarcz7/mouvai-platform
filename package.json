@@ -1,5 +1,5 @@
 {
-  "name": "noah-platform",
+  "name": "mouvai-platform",
   "private": true,
   "packageManager": "pnpm@9.15.0",
   "engines": {
@@ -13,8 +13,8 @@
     "test": "turbo run test",
     "test:int": "turbo run test:int",
     "test:e2e": "turbo run test:e2e",
-    "db:migrate": "pnpm --filter @noah/api prisma migrate dev",
-    "db:seed": "pnpm --filter @noah/api seed",
+    "db:migrate": "pnpm --filter @mouvai/api prisma migrate dev",
+    "db:seed": "pnpm --filter @mouvai/api seed",
     "format": "prettier --write ."
   },
   "devDependencies": {

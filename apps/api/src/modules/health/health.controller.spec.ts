@@ -9,7 +9,7 @@ describe('HealthController', () => {
     const controller = new HealthController(prisma);
     const result = controller.health();
     expect(result.status).toBe('ok');
-    expect(result.service).toBe('noah-api');
+    expect(result.service).toBe('mouvai-api');
   });
 
   it('returns ready when database responds', async () => {

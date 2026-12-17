@@ -11,7 +11,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { type TenantContext } from '@noah/domain';
+import { type TenantContext } from '@mouvai/domain';
 import { CurrentTenant, Public, Roles } from '../auth/decorators/roles.decorator.js';
 import { parseLimit } from '../../common/dto/query.js';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';

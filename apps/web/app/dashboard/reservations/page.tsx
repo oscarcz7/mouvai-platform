@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Ban, CalendarDays, Check, Pencil, Plus, QrCode, Sparkles, X } from 'lucide-react';
-import { Money, StatusBadge } from '@noah/ui';
+import { Money, StatusBadge } from '@mouvai/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { QrTicketDrawer } from '../../../components/qr-ticket-drawer';
 import { useDashboard } from '../../../lib/dashboard-context';

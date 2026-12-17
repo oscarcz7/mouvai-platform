@@ -36,7 +36,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: 'standalone',
-  transpilePackages: ['@noah/ui', '@noah/domain'],
+  transpilePackages: ['@mouvai/ui', '@mouvai/domain'],
   poweredByHeader: false,
   async headers() {
     return [

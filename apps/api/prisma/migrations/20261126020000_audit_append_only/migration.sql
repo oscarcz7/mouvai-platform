@@ -3,9 +3,9 @@
 --    Conditional so environments with a differently named app role do not fail the deploy.
 DO $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'noah_app') THEN
-    REVOKE UPDATE, DELETE, TRUNCATE ON "audit_logs" FROM noah_app;
-    REVOKE UPDATE, DELETE, TRUNCATE ON "staff_auth_audits" FROM noah_app;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mouvai_app') THEN
+    REVOKE UPDATE, DELETE, TRUNCATE ON "audit_logs" FROM mouvai_app;
+    REVOKE UPDATE, DELETE, TRUNCATE ON "staff_auth_audits" FROM mouvai_app;
   END IF;
 END
 $$;

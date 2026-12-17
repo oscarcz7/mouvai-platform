@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Building2 } from 'lucide-react';
+import { PLATFORM_NAME } from '../../lib/brand';
 import { ApiClientError, authApi } from '../../lib/api/auth';
 
 export default function LoginPage() {
@@ -38,15 +39,15 @@ export default function LoginPage() {
       });
 
       if (res.requires2faSetup && res.setupToken) {
-        sessionStorage.setItem('noah_setup_token', res.setupToken);
+        sessionStorage.setItem('mouvai_setup_token', res.setupToken);
         router.push('/setup-2fa');
         return;
       }
 
       if (res.accessToken && res.user) {
-        sessionStorage.setItem('noah_access_token', res.accessToken);
+        sessionStorage.setItem('mouvai_access_token', res.accessToken);
         if (res.user.tenants[0]) {
-          sessionStorage.setItem('noah_tenant_id', res.user.tenants[0].id);
+          sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
         }
         router.push('/dashboard');
       }
@@ -72,7 +73,7 @@ export default function LoginPage() {
             <Building2 size={20} />
           </span>
           <span style={{ fontSize: '22px', fontWeight: 700, letterSpacing: '-1px' }}>
-            noah<span className="brand-period">.</span>
+            {PLATFORM_NAME}<span className="brand-period">.</span>
           </span>
         </div>
 

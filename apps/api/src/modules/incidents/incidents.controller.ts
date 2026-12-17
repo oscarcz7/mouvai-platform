@@ -10,7 +10,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { type TenantContext } from '@noah/domain';
+import { type TenantContext } from '@mouvai/domain';
 import { CurrentTenant, Roles } from '../auth/decorators/roles.decorator.js';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';
 import {

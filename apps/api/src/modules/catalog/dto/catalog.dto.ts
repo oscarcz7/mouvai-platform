@@ -20,7 +20,7 @@ import {
   ValidateNested,
   type ValidationOptions,
 } from 'class-validator';
-import { type AmenityReservationPolicy, type OccupancyRole } from '@noah/domain';
+import { type AmenityReservationPolicy, type OccupancyRole } from '@mouvai/domain';
 import { type AmenityFrequency, type AmenitySchedule } from '../catalog.validation.js';
 import { type UpsertAmenityInput, type UpsertSettingsInput } from '../catalog.service.js';
 

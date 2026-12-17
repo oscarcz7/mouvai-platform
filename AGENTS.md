@@ -1,4 +1,4 @@
-# AGENTS.md — Plataforma de Gestión Residencial (piloto: Edificio NOAH)
+# AGENTS.md — mouvAI (Plataforma de Gestión Residencial Multi-Edificio)
 
 Contexto obligatorio para cualquier agente de IA que trabaje en este repositorio (Antigravity, Claude Code u otros). Los principios no negociables están en `.specify/memory/constitution.md`; este archivo explica el proyecto y cómo trabajar en él.
 

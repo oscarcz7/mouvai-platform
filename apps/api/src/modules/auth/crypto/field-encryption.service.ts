@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
 
 const ALGORITHM = 'aes-256-gcm';
-const DEV_FALLBACK_KEY = createHash('sha256').update('noah-local-dev-encryption-key').digest();
+const DEV_FALLBACK_KEY = createHash('sha256').update('mouvai-local-dev-encryption-key').digest();
 
 @Injectable()
 export class FieldEncryptionService {
@@ -34,7 +34,7 @@ export class FieldEncryptionService {
       this.nationalIdKey = decoded;
     } else {
       this.nationalIdKey = Buffer.from(
-        hkdfSync('sha256', this.key, Buffer.alloc(0), 'noah:national-id-hmac:v1', 32),
+        hkdfSync('sha256', this.key, Buffer.alloc(0), 'mouvai:national-id-hmac:v1', 32),
       );
     }
   }

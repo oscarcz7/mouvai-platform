@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateParkingOvertime } from './index.js';
 
-describe('@noah/rules smoke', () => {
+describe('@mouvai/rules smoke', () => {
   it('calculates zero fee within free minutes', () => {
     const start = new Date('2026-11-23T10:00:00Z');
     const end = new Date('2026-11-23T12:30:00Z');

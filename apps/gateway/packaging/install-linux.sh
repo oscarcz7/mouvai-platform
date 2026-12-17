@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Instala NOAH Edge Gateway como servicio systemd endurecido.
-# - Código en /opt/noah-gateway (propiedad de root, solo lectura para el servicio).
-# - Servicio corre como usuario sin privilegios "noah-gateway" (creado si no existe).
-# - .env (y readers.json) legibles solo por root y el grupo noah-gateway (640).
-# - Estado persistente (cola local futura) en /var/lib/noah-gateway.
+# Instala mouvAI Edge Gateway como servicio systemd endurecido.
+# - Código en /opt/mouvai-gateway (propiedad de root, solo lectura para el servicio).
+# - Servicio corre como usuario sin privilegios "mouvai-gateway" (creado si no existe).
+# - .env (y readers.json) legibles solo por root y el grupo mouvai-gateway (640).
+# - Estado persistente (cola local futura) en /var/lib/mouvai-gateway.
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -12,11 +12,11 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="/opt/noah-gateway"
-STATE_DIR="/var/lib/noah-gateway"
-SERVICE_NAME="noah-gateway"
-SERVICE_USER="noah-gateway"
-SERVICE_GROUP="noah-gateway"
+INSTALL_DIR="/opt/mouvai-gateway"
+STATE_DIR="/var/lib/mouvai-gateway"
+SERVICE_NAME="mouvai-gateway"
+SERVICE_USER="mouvai-gateway"
+SERVICE_GROUP="mouvai-gateway"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 NODE_BIN="$(command -v node || true)"
@@ -49,7 +49,7 @@ if ! id -u "${SERVICE_USER}" >/dev/null 2>&1; then
     --shell "${NOLOGIN}" "${SERVICE_USER}"
 fi
 
-# 2. Copiar el paquete a /opt/noah-gateway (root:root, solo lectura para el servicio)
+# 2. Copiar el paquete a /opt/mouvai-gateway (root:root, solo lectura para el servicio)
 install -d -o root -g root -m 0755 "${INSTALL_DIR}"
 if [[ "${SRC_DIR}" != "${INSTALL_DIR}" ]]; then
   rm -rf "${INSTALL_DIR}/dist"
@@ -65,7 +65,7 @@ chown -R root:root "${INSTALL_DIR}/dist"
 find "${INSTALL_DIR}/dist" -type d -exec chmod 0755 {} +
 find "${INSTALL_DIR}/dist" -type f -exec chmod 0644 {} +
 
-# 3. Secretos: .env y readers.json (root:noah-gateway 640)
+# 3. Secretos: .env y readers.json (root:mouvai-gateway 640)
 install_secret() {
   local name="$1"
   if [[ ! -f "${INSTALL_DIR}/${name}" && -f "${SRC_DIR}/${name}" && "${SRC_DIR}" != "${INSTALL_DIR}" ]]; then
@@ -120,7 +120,7 @@ install -d -o "${SERVICE_USER}" -g "${SERVICE_GROUP}" -m 0750 "${STATE_DIR}"
 # 5. Unidad systemd endurecida
 cat > "${SERVICE_FILE}" <<EOF
 [Unit]
-Description=NOAH Edge Gateway (Hikvision)
+Description=mouvAI Edge Gateway (Hikvision)
 After=network-online.target
 Wants=network-online.target
 
@@ -136,7 +136,7 @@ RestartSec=5
 UMask=0077
 
 # Estado persistente
-StateDirectory=noah-gateway
+StateDirectory=mouvai-gateway
 StateDirectoryMode=0750
 ReadWritePaths=${STATE_DIR}
 

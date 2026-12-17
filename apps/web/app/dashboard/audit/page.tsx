@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, Download } from 'lucide-react';
-import { Money, StatusBadge } from '@noah/ui';
+import { Money, StatusBadge } from '@mouvai/ui';
 import { DomainTag, ModuleHero } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import { formatDateTimeInZone } from '../../../lib/zoned-time';

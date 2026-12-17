@@ -1,4 +1,4 @@
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 
 export interface TimeWindow {
   open: string;

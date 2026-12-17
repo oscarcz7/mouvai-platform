@@ -1,5 +1,5 @@
-import { DomainError, type TenantContext } from '@noah/domain';
-import { zonedLocalToUtc } from '@noah/rules';
+import { DomainError, type TenantContext } from '@mouvai/domain';
+import { zonedLocalToUtc } from '@mouvai/rules';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { ReservationsService } from '../reservations/reservations.service.js';

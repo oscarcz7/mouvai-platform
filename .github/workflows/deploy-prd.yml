@@ -53,25 +53,25 @@ jobs:
       - name: Build and push versioned images
         run: |
           TAG="${GITHUB_REF_NAME}"
-          docker build -f apps/api/Dockerfile -t "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/api:${TAG}" .
-          docker push "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/api:${TAG}"
+          docker build -f apps/api/Dockerfile -t "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/api:${TAG}" .
+          docker push "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/api:${TAG}"
           docker build \
             --build-arg NEXT_PUBLIC_API_URL="${{ vars.NEXT_PUBLIC_API_URL_PRD }}" \
             --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.NEXT_PUBLIC_SITE_URL_PRD }}" \
             -f apps/web/Dockerfile \
-            -t "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/web:${TAG}" .
-          docker push "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/web:${TAG}"
+            -t "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/web:${TAG}" .
+          docker push "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/web:${TAG}"
 
       - name: Run database migrations (Cloud Run Job)
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gcloud run jobs update noah-api-migrate \
+          gcloud run jobs update mouvai-api-migrate \
             --project "${GCP_PROJECT}" \
             --region "${GCP_REGION}" \
-            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/api:${TAG}" \
+            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/api:${TAG}" \
             --command "./node_modules/.bin/prisma" \
             --args "migrate,deploy,--schema=prisma/schema.prisma"
-          gcloud run jobs execute noah-api-migrate \
+          gcloud run jobs execute mouvai-api-migrate \
             --project "${GCP_PROJECT}" \
             --region "${GCP_REGION}" \
             --wait
@@ -79,13 +79,13 @@ jobs:
       - name: Deploy API and Web to Cloud Run
         run: |
           TAG="${GITHUB_REF_NAME}"
-          gcloud run deploy noah-api \
+          gcloud run deploy mouvai-api \
             --project "${GCP_PROJECT}" \
             --region "${GCP_REGION}" \
-            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/api:${TAG}" \
+            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/api:${TAG}" \
             --quiet
-          gcloud run deploy noah-web \
+          gcloud run deploy mouvai-web \
             --project "${GCP_PROJECT}" \
             --region "${GCP_REGION}" \
-            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/noah/web:${TAG}" \
+            --image "${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/mouvai/web:${TAG}" \
             --quiet

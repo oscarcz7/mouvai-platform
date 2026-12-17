@@ -44,7 +44,7 @@ resource "google_storage_bucket" "tf_state" {
   }
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = "ops"
     managed_by = "terraform"
   }

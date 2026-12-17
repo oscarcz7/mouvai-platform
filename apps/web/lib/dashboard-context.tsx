@@ -11,7 +11,7 @@ import {
   subscribeAccessToken,
 } from './api/session';
 
-const TENANT_STORAGE_KEY = 'noah_tenant_id';
+const TENANT_STORAGE_KEY = 'mouvai_tenant_id';
 
 export interface DashboardContextValue {
   token: string;

@@ -1,5 +1,5 @@
 {
-  "name": "@noah/rules",
+  "name": "@mouvai/rules",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,10 +16,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:int": "echo \"no integration tests in @noah/rules\""
+    "test:int": "echo \"no integration tests in @mouvai/rules\""
   },
   "dependencies": {
-    "@noah/domain": "workspace:*"
+    "@mouvai/domain": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

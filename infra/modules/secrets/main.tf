@@ -12,7 +12,7 @@ resource "google_secret_manager_secret" "this" {
   }
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = var.env
     managed_by = "terraform"
   }

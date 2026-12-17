@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { generateUuidV7 } from '@noah/domain';
+import { generateUuidV7 } from '@mouvai/domain';
 import argon2 from 'argon2';
 import { PrismaClient } from '@prisma/client';
 
 /**
- * LOCAL DEVELOPMENT ONLY. For real environments use `pnpm --filter @noah/api staff:create`.
+ * LOCAL DEVELOPMENT ONLY. For real environments use `pnpm --filter @mouvai/api staff:create`.
  * Without SEED_ADMIN_PASSWORD a random password is generated and printed once.
  */
 async function main() {

@@ -1,5 +1,5 @@
 import { ArgumentsHost, Catch, ExceptionFilter } from '@nestjs/common';
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 
 interface HttpResponse {
   status(code: number): { json(body: unknown): void };

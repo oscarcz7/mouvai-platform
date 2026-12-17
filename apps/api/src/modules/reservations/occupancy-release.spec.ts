@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { TenantContext } from '@noah/domain';
+import type { TenantContext } from '@mouvai/domain';
 import { releaseOccupancyInTx } from './occupancy-release.js';
 
 const ctx: TenantContext = { tenantId: 't1', actorType: 'STAFF', actorId: 's1', channel: 'DASHBOARD' };

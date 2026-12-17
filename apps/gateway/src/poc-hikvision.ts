@@ -8,7 +8,7 @@ import { normalizeFingerprint } from './reader-transport.js';
  * Usage:
  *   HIKVISION_IP=192.168.1.64 HIKVISION_USER=usuario HIKVISION_PASS=TuClave \
  *     [HIKVISION_PROTOCOL=https HIKVISION_TLS_FINGERPRINT=AB:CD:...] \
- *     pnpm --filter @noah/gateway poc:hikvision
+ *     pnpm --filter @mouvai/gateway poc:hikvision
  *
  * Flags:
  *   --open     Also tests remote door opening (P9)
@@ -25,7 +25,7 @@ async function main() {
   if (!ip || !username) {
     console.error('Faltan HIKVISION_IP y/o HIKVISION_USER. Ejemplo:');
     console.error(
-      '  HIKVISION_IP=192.168.1.64 HIKVISION_USER=usuario HIKVISION_PASS=xxx pnpm --filter @noah/gateway poc:hikvision',
+      '  HIKVISION_IP=192.168.1.64 HIKVISION_USER=usuario HIKVISION_PASS=xxx pnpm --filter @mouvai/gateway poc:hikvision',
     );
     process.exit(1);
   }
@@ -73,7 +73,7 @@ async function main() {
   await device.upsertCredential({
     employeeNo,
     cardNo,
-    name: 'QR Prueba NOAH',
+    name: 'QR Prueba mouvAI',
     validFrom,
     validTo,
     doorNo,

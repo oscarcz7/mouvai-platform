@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type TenantContext } from '@noah/domain';
+import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import QRCode from 'qrcode';
 import { PrismaService } from '../../common/prisma/prisma.service.js';

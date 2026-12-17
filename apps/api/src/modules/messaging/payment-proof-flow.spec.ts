@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 import { handlePaymentProof, type PaymentProofDeps } from './payment-proof-flow.js';
 import { parseExtraction } from './payment-proof-extractor.js';
 import type { Resident } from './reservation-tools.js';

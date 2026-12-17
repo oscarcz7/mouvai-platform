@@ -5,7 +5,7 @@ import {
   type AmenityReservationPolicy,
   type OccupancyRole,
   type TenantContext,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { buildComboKey, validateAmenityInput } from '../catalog/catalog.validation.js';

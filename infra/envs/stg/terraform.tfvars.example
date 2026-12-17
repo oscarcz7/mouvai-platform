@@ -1,4 +1,4 @@
-project_id = "noah-platform-stg"
+project_id = "mouvai-platform-stg"
 region     = "us-east1"
-api_image  = "us-east1-docker.pkg.dev/noah-platform-stg/noah/api:latest"
-web_image  = "us-east1-docker.pkg.dev/noah-platform-stg/noah/web:latest"
+api_image  = "us-east1-docker.pkg.dev/mouvai-platform-stg/mouvai/api:latest"
+web_image  = "us-east1-docker.pkg.dev/mouvai-platform-stg/mouvai/web:latest"

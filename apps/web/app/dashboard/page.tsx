@@ -16,9 +16,10 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { Money, StatusBadge } from '@noah/ui';
+import { Money, StatusBadge } from '@mouvai/ui';
 import { ModuleHero, SearchableSelect } from '../../components/habitat-ui';
 import { authApi, type StaffProfile } from '../../lib/api/auth';
+import { PLATFORM_NAME } from '../../lib/brand';
 import { useDashboard } from '../../lib/dashboard-context';
 import { formatDateTimeInZone, formatMonthKey, formatMonthOnly } from '../../lib/zoned-time';
 
@@ -111,7 +112,7 @@ function SuperAdminOverview() {
     <section className="internal-page">
       <ModuleHero
         eyebrow="CONSOLA SAAS · SUPERADMIN"
-        title="Panel de plataforma NOAH"
+        title={`Panel de plataforma ${PLATFORM_NAME}`}
         description="Crea edificios con su configuración base y asigna administradores responsables. Cada administrador gestiona la operación y el equipo de sus edificios."
         icon={Building2}
         actions={

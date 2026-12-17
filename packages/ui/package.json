@@ -1,5 +1,5 @@
 {
-  "name": "@noah/ui",
+  "name": "@mouvai/ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,11 +16,11 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit",
-    "test": "echo \"@noah/ui test ok\"",
-    "test:int": "echo \"no integration tests in @noah/ui\""
+    "test": "echo \"@mouvai/ui test ok\"",
+    "test:int": "echo \"no integration tests in @mouvai/ui\""
   },
   "dependencies": {
-    "@noah/domain": "workspace:*"
+    "@mouvai/domain": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

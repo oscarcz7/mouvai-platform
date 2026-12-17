@@ -1,4 +1,4 @@
-import { generateUuidV7 } from '@noah/domain';
+import { generateUuidV7 } from '@mouvai/domain';
 import type { Prisma } from '@prisma/client';
 import { reservationLedgerRef } from './arrears.js';
 

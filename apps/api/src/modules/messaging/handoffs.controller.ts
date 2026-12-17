@@ -1,5 +1,5 @@
 import { BadRequestException, Controller, Get, HttpCode, Inject, Param, Post } from '@nestjs/common';
-import { type TenantContext } from '@noah/domain';
+import { type TenantContext } from '@mouvai/domain';
 import { CurrentTenant, Roles } from '../auth/decorators/roles.decorator.js';
 import { ConversationStateService } from './conversation-state.service.js';
 

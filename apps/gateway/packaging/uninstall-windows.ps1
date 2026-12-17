@@ -1,5 +1,5 @@
 #Requires -RunAsAdministrator
-$TaskName = "NoahEdgeGateway"
+$TaskName = "MouvaiEdgeGateway"
 
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

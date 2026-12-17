@@ -1,4 +1,4 @@
-import { DomainError } from '@noah/domain';
+import { DomainError } from '@mouvai/domain';
 import type { Prisma } from '@prisma/client';
 
 /**

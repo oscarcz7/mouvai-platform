@@ -1,5 +1,5 @@
 {
-  "name": "@noah/web",
+  "name": "@mouvai/web",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -8,13 +8,13 @@
     "start": "next start -p ${PORT:-3000}",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "echo \"@noah/web unit tests start in Phase 1\"",
-    "test:int": "echo \"no integration tests in @noah/web\"",
+    "test": "echo \"@mouvai/web unit tests start in Phase 1\"",
+    "test:int": "echo \"no integration tests in @mouvai/web\"",
     "test:e2e": "echo \"e2e tests start in Phase 1\""
   },
   "dependencies": {
-    "@noah/domain": "workspace:*",
-    "@noah/ui": "workspace:*",
+    "@mouvai/domain": "workspace:*",
+    "@mouvai/ui": "workspace:*",
     "lucide-react": "^1.79.0",
     "next": "^15.1.0",
     "react": "^19.0.0",

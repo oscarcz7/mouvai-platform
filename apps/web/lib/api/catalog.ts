@@ -1,4 +1,4 @@
-import { type AmenityReservationPolicy, type ResolvedAmenityPolicy } from '@noah/domain';
+import { type AmenityReservationPolicy, type ResolvedAmenityPolicy } from '@mouvai/domain';
 import { fetchWithSession } from './session';
 
 export interface CancellationPolicyDto {

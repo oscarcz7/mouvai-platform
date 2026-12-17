@@ -7,7 +7,7 @@ import {
   generateUuidV7,
 } from './index.js';
 
-describe('@noah/domain', () => {
+describe('@mouvai/domain', () => {
   it('generates valid RFC 9562 UUID v7 identifiers', () => {
     const id = generateUuidV7(1_732_360_000_000);
     expect(id).toMatch(

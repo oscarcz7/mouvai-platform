@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { getPlatformName } from '../../../common/brand.js';
 
 export interface MailMessage {
   readonly to: string;
@@ -63,7 +64,7 @@ export class InMemoryMailer implements Mailer {
   }): Promise<void> {
     this.sent.push({
       to: params.to,
-      subject: 'Invitación a Plataforma NOAH',
+      subject: `Invitación a ${getPlatformName()}`,
       text: `Hola ${params.fullName}, activa tu cuenta.`,
       token: params.inviteToken,
     });
@@ -76,7 +77,7 @@ export class InMemoryMailer implements Mailer {
   }): Promise<void> {
     this.sent.push({
       to: params.to,
-      subject: 'Recuperación de contraseña — Plataforma NOAH',
+      subject: `Recuperación de contraseña — ${getPlatformName()}`,
       text: `Hola ${params.fullName}, restablece tu contraseña.`,
       token: params.resetToken,
     });

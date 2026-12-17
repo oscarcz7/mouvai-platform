@@ -5,13 +5,13 @@ import {
   type AmenityReservationPolicy,
   type OccupancyRole,
   type TenantContext,
-} from '@noah/domain';
+} from '@mouvai/domain';
 import {
   formatBuildingPolicyAddendum,
   resolveAmenityPolicy,
   type RuleAmenity,
   type RuleTenantSettings,
-} from '@noah/rules';
+} from '@mouvai/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {

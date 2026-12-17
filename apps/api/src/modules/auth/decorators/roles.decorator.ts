@@ -1,5 +1,5 @@
 import { createParamDecorator, ExecutionContext, SetMetadata } from '@nestjs/common';
-import { type StaffRole, type TenantContext } from '@noah/domain';
+import { type StaffRole, type TenantContext } from '@mouvai/domain';
 
 export const ROLES_KEY = 'auth:roles';
 export const PUBLIC_KEY = 'auth:public';

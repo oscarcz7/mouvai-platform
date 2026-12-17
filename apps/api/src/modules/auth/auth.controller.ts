@@ -26,7 +26,7 @@ interface ExpressLikeRes {
   clearCookie(name: string, options: Record<string, unknown>): void;
 }
 
-const REFRESH_COOKIE = 'noah_refresh';
+const REFRESH_COOKIE = 'mouvai_refresh';
 
 function cookieOptions() {
   const sameSiteEnv = (process.env['COOKIE_SAME_SITE'] ?? 'strict').toLowerCase();

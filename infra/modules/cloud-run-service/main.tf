@@ -40,7 +40,7 @@ resource "google_cloud_run_v2_service" "this" {
   project  = var.project_id
 
   labels = {
-    app        = "noah-platform"
+    app        = "mouvai-platform"
     env        = var.env
     managed_by = "terraform"
   }

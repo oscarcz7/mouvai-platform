@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { type StaffProfile } from '../../lib/api/auth';
+import { PLATFORM_NAME } from '../../lib/brand';
 import { DashboardProvider, useDashboard } from '../../lib/dashboard-context';
 
 const ROLE_LABELS: Record<StaffProfile['role'], string> = {
@@ -130,15 +131,15 @@ function Shell({ children }: { children: ReactNode }) {
             <Link
               className="sidebar-brand"
               href={homeHref}
-              aria-label="Inicio de NOAH"
-              title="NOAH"
+              aria-label={`Inicio de ${PLATFORM_NAME}`}
+              title={PLATFORM_NAME}
             >
               <span className="brand-mark">
                 <Building2 size={19} strokeWidth={2.3} />
               </span>
               {showLabels && (
                 <span className="sidebar-brand-name">
-                  noah<span className="brand-period">.</span>
+                  {PLATFORM_NAME}<span className="brand-period">.</span>
                 </span>
               )}
             </Link>
@@ -232,7 +233,7 @@ function Shell({ children }: { children: ReactNode }) {
                 <Building2 size={18} />
               </span>
               <span>
-                noah<span className="brand-period">.</span>
+                {PLATFORM_NAME}<span className="brand-period">.</span>
               </span>
             </Link>
 

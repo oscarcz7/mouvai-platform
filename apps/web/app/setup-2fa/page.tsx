@@ -14,7 +14,7 @@ export default function Setup2faPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    const setupToken = sessionStorage.getItem('noah_setup_token');
+    const setupToken = sessionStorage.getItem('mouvai_setup_token');
     if (!setupToken) {
       router.replace('/login');
       return;
@@ -32,16 +32,16 @@ export default function Setup2faPage() {
 
   async function handleConfirm(e: FormEvent) {
     e.preventDefault();
-    const setupToken = sessionStorage.getItem('noah_setup_token');
+    const setupToken = sessionStorage.getItem('mouvai_setup_token');
     if (!setupToken) return;
     setError(null);
     setLoading(true);
     try {
       const res = await authApi.confirm2fa(setupToken, code);
-      sessionStorage.removeItem('noah_setup_token');
-      sessionStorage.setItem('noah_access_token', res.accessToken);
+      sessionStorage.removeItem('mouvai_setup_token');
+      sessionStorage.setItem('mouvai_access_token', res.accessToken);
       if (res.user.tenants[0]) {
-        sessionStorage.setItem('noah_tenant_id', res.user.tenants[0].id);
+        sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
       }
       setRecoveryCodes(res.recoveryCodes);
     } catch (err) {

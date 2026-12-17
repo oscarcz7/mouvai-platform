@@ -40,4 +40,4 @@ ALTER TABLE "tenant_holidays" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "tenant_holidays"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_holidays" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_holidays" TO mouvai_app;

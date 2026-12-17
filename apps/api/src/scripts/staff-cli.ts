@@ -1,9 +1,9 @@
 /**
  * Staff account administration (decided: staff onboarding is script-only, no e-mail).
  *
- *   pnpm --filter @noah/api staff:create -- --email ana@x.com --name "Ana Pérez" --role ADMIN --tenant noah [--tenant otro]
- *   pnpm --filter @noah/api staff:reset-2fa -- --email ana@x.com
- *   pnpm --filter @noah/api staff:reset-password -- --email ana@x.com
+ *   pnpm --filter @mouvai/api staff:create -- --email ana@x.com --name "Ana Pérez" --role ADMIN --tenant noah [--tenant otro]
+ *   pnpm --filter @mouvai/api staff:reset-2fa -- --email ana@x.com
+ *   pnpm --filter @mouvai/api staff:reset-password -- --email ana@x.com
  *
  * A strong temporary password is generated and printed ONCE to this terminal (never logged
  * elsewhere). On first login the user must enrol 2FA (mandatory). Every action is recorded in
@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import argon2 from 'argon2';
 import { PrismaClient } from '@prisma/client';
-import { generateUuidV7 } from '@noah/domain';
+import { generateUuidV7 } from '@mouvai/domain';
 
 const ROLES = ['SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD'] as const;
 type Role = (typeof ROLES)[number];

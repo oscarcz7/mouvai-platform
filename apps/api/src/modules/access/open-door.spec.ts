@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { TenantContext } from '@noah/domain';
+import type { TenantContext } from '@mouvai/domain';
 import type { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from './access.service.js';
 

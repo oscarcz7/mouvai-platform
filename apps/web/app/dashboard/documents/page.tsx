@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { StatusBadge } from '@noah/ui';
+import { StatusBadge } from '@mouvai/ui';
 import {
   HabitatDrawer,
   HabitatTabs,

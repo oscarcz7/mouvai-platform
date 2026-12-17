@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type StaffRole } from '@noah/domain';
+import { DomainError, generateUuidV7, type StaffRole } from '@mouvai/domain';
 import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
@@ -68,7 +68,7 @@ export class AuthService {
       if (process.env['NODE_ENV'] === 'production') {
         throw new Error('JWT_SECRET is required in production');
       }
-      return 'noah-local-dev-jwt-secret-change-me';
+      return 'mouvai-local-dev-jwt-secret-change-me';
     }
     return secret;
   }

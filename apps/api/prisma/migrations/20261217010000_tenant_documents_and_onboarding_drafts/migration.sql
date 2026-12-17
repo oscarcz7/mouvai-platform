@@ -37,7 +37,7 @@ ALTER TABLE "tenant_documents" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "tenant_documents"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_documents" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "tenant_documents" TO mouvai_app;
 
 ALTER TABLE "tenant_manual_chunks"
   ADD COLUMN "document_id" UUID,
@@ -71,4 +71,4 @@ ALTER TABLE "onboarding_drafts" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "tenant_isolation" ON "onboarding_drafts"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
-GRANT SELECT, INSERT, UPDATE, DELETE ON "onboarding_drafts" TO noah_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON "onboarding_drafts" TO mouvai_app;

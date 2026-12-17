@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, Optional, type OnApplicationBootstrap } from '@nestjs/common';
-import { generateUuidV7, type TenantContext } from '@noah/domain';
-import { getLocalDateParts, zonedLocalToUtc } from '@noah/rules';
+import { generateUuidV7, type TenantContext } from '@mouvai/domain';
+import { getLocalDateParts, zonedLocalToUtc } from '@mouvai/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';

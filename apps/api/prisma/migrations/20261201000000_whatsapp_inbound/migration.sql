@@ -29,5 +29,5 @@ CREATE POLICY "tenant_isolation" ON "wa_messages"
   USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
--- Privileges for the application role (same as the other tables; created by migrations run as noah_owner).
-GRANT SELECT, INSERT, UPDATE, DELETE ON "wa_messages" TO noah_app;
+-- Privileges for the application role (same as the other tables; created by migrations run as mouvai_owner).
+GRANT SELECT, INSERT, UPDATE, DELETE ON "wa_messages" TO mouvai_app;

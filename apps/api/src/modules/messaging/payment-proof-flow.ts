@@ -1,4 +1,4 @@
-import { DomainError, generateUuidV7, type TenantContext } from '@noah/domain';
+import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { BillingService } from '../billing/billing.service.js';
 import type { PaymentProofExtractor } from './payment-proof-extractor.js';

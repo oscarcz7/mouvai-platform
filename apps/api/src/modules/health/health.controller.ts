@@ -11,7 +11,7 @@ export class HealthController {
   health() {
     return {
       status: 'ok',
-      service: 'noah-api',
+      service: 'mouvai-api',
       timestamp: new Date().toISOString(),
     };
   }

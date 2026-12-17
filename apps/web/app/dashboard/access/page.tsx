@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, Copy, DoorOpen, KeyRound, Plus, QrCode, Radio, RefreshCw, Trash2 } from 'lucide-react';
-import { StatusBadge } from '@noah/ui';
+import { StatusBadge } from '@mouvai/ui';
 import { DomainTag, HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import { getGatewayCommandMeta, READER_STATUS_LABELS } from '../../../lib/labels';

@@ -1,5 +1,5 @@
-import type { TenantContext } from '@noah/domain';
-import { generateUuidV7 } from '@noah/domain';
+import type { TenantContext } from '@mouvai/domain';
+import { generateUuidV7 } from '@mouvai/domain';
 import type { Prisma } from '@prisma/client';
 import { reverseUnpaidCleaningCharge, syncExtraGuestCharge } from '../billing/reservation-ledger.js';
 

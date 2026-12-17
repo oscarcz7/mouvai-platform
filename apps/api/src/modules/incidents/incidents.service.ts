@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type TenantContext } from '@noah/domain';
+import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { assertPersonInTenant, assertTicketInTenant } from '../../common/prisma/tenant-refs.js';
 

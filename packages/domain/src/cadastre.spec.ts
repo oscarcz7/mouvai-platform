@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { maskNationalId, normalizeEcuadorPhone, resolveEffectiveRole } from './cadastre.js';
 
-describe('@noah/domain cadastre helpers', () => {
+describe('@mouvai/domain cadastre helpers', () => {
   const unitId = 'unit-1';
   const ownerId = 'owner-1';
   const tenantId = 'tenant-1';

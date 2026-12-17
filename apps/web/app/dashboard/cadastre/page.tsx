@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Download, KeyRound, Pencil, Plus, Trash2, Upload, UserPlus, Users } from 'lucide-react';
-import { Money, StatusBadge } from '@noah/ui';
+import { Money, StatusBadge } from '@mouvai/ui';
 import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import { downloadCsv } from '../../../lib/export-csv';
