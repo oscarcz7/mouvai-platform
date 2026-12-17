@@ -22,6 +22,42 @@ export type DepositMovementType = (typeof DEPOSIT_MOVEMENT_TYPES)[number];
 export const PAYMENT_PROOF_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'] as const;
 export type PaymentProofStatus = (typeof PAYMENT_PROOF_STATUSES)[number];
 
+export const LEDGER_MANUAL_TYPES = [
+  'MONTHLY_FEE',
+  'CLEANING',
+  'EXTRA_GUEST',
+  'PARKING_OVERTIME',
+  'DAMAGE',
+  'PAYMENT',
+  'ADJUSTMENT',
+] as const;
+export type LedgerManualType = (typeof LEDGER_MANUAL_TYPES)[number];
+
+export class AddLedgerEntryDto {
+  @Matches(UUID_RE, { message: ID_MSG })
+  unitId!: string;
+
+  @IsIn(LEDGER_MANUAL_TYPES)
+  type!: LedgerManualType;
+
+  @IsInt()
+  amountCents!: number;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  description!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  reference?: string;
+
+  @IsOptional()
+  @IsISO8601(ISO_OPTS)
+  dueDate?: string;
+}
+
 export class GenerateMonthlyFeesDto {
   /** YYYY-MM. Omitted = current month in the building's timezone. */
   @IsOptional()
@@ -87,6 +123,16 @@ export class SubmitPaymentProofDto {
   @IsNotEmpty()
   @MaxLength(100)
   reference!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8_500_000)
+  fileBase64?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  fileMimeType?: string;
 }
 
 export class RejectPaymentProofDto {

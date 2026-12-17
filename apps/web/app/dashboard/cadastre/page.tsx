@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Download, KeyRound, Pencil, Plus, Trash2, Upload, UserPlus, Users } from 'lucide-react';
+import { Download, KeyRound, Pencil, Plus, Search, Trash2, Upload, UserPlus, Users } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
 import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -87,6 +87,7 @@ interface SettingsSnippet {
 export default function CadastrePage() {
   const { me, tenantId, tenantTimezone, apiFetch } = useDashboard();
   const [tab, setTab] = useState<'units' | 'persons'>('units');
+  const [searchQuery, setSearchQuery] = useState('');
   const [units, setUnits] = useState<UnitRow[]>([]);
   const [persons, setPersons] = useState<PersonRow[]>([]);
   const [unitTypes, setUnitTypes] = useState<UnitTypeRow[]>([]);
@@ -574,7 +575,7 @@ export default function CadastrePage() {
         <article className="h-kpi-card">
           <span>Personas registradas</span>
           <strong>{persons.length}</strong>
-          <small>cédula cifrada + WhatsApp E.164</small>
+          <small>con cédula protegida y WhatsApp</small>
         </article>
         <article className="h-kpi-card">
           <span>Tarifa alícuota base</span>
@@ -585,185 +586,251 @@ export default function CadastrePage() {
         </article>
       </div>
 
-      <HabitatTabs
-        active={tab}
-        onChange={setTab}
-        items={[
-          { key: 'units', label: `Unidades (${units.length})` },
-          { key: 'persons', label: `Personas (${persons.length})` },
-        ]}
-      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+        <HabitatTabs
+          active={tab}
+          onChange={setTab}
+          items={[
+            { key: 'units', label: `Unidades (${units.length})` },
+            { key: 'persons', label: `Personas (${persons.length})` },
+          ]}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 1 300px', width: '100%' }}>
+          <Search size={15} style={{ color: 'var(--muted-foreground)' }} />
+          <input
+            type="search"
+            aria-label="Buscar en catastro"
+            placeholder={tab === 'units' ? 'Buscar depto., piso, tipología o residente...' : 'Buscar nombre, cédula, teléfono o correo...'}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="h-input"
+          />
+        </div>
+      </div>
 
-      {tab === 'units' ? (
-        units.length === 0 ? (
-          <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
-            Aún no hay unidades registradas. Crea la primera con «Nueva unidad».
-          </div>
-        ) : (
+      {(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const filteredUnits = q
+          ? units.filter(
+              (u) =>
+                u.number.toLowerCase().includes(q) ||
+                String(u.floor).includes(q) ||
+                u.unitType.name.toLowerCase().includes(q) ||
+                u.occupancies.some((o) => o.person.fullName.toLowerCase().includes(q)),
+            )
+          : units;
+        const filteredPersons = q
+          ? persons.filter(
+              (p) =>
+                p.fullName.toLowerCase().includes(q) ||
+                p.nationalId.toLowerCase().includes(q) ||
+                p.waPhone.toLowerCase().includes(q) ||
+                (p.email ?? '').toLowerCase().includes(q),
+            )
+          : persons;
+
+        if (tab === 'units') {
+          if (units.length === 0) {
+            return (
+              <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
+                Aún no hay unidades registradas. Crea la primera con «Nueva unidad».
+              </div>
+            );
+          }
+          return (
+            <div className="h-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Unidad</th>
+                    <th>Piso</th>
+                    <th>Tipología</th>
+                    <th>Dorm.</th>
+                    <th>Metraje</th>
+                    <th>Alícuota</th>
+                    <th>Ocupantes</th>
+                    <th>Estado</th>
+                    {canEdit && <th style={{ textAlign: 'right' }}>Acciones</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredUnits.length === 0 ? (
+                    <tr>
+                      <td colSpan={canEdit ? 9 : 8} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-foreground)' }}>
+                        Ninguna unidad coincide con «{searchQuery}».
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUnits.map((u) => (
+                      <tr key={u.id}>
+                        <td style={{ fontWeight: 600 }}>{u.number}</td>
+                        <td>{u.floor}</td>
+                        <td>{u.unitType.name}</td>
+                        <td>{u.bedrooms ?? 1}</td>
+                        <td>{u.areaSqm ? `${u.areaSqm} m²` : '—'}</td>
+                        <td>
+                          <Money cents={u.monthlyFeeCents} />
+                          <div style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
+                            {u.monthlyFeeIsManual ? 'Manual' : 'Automática'}
+                          </div>
+                        </td>
+                        <td style={{ fontSize: '12.5px' }}>
+                          {u.occupancies.length > 0 ? (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                              {u.occupancies.map((o) => {
+                                const roleMeta = getOccupancyRoleMeta(o.role);
+                                return (
+                                  <span
+                                    key={o.id}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      padding: '3px 8px 3px 10px',
+                                      borderRadius: '999px',
+                                      background: 'var(--muted)',
+                                      border: '1px solid var(--border)',
+                                      fontSize: '12px',
+                                    }}
+                                  >
+                                    <span style={{ fontWeight: 500 }}>{o.person.fullName}</span>
+                                    <DomainTag
+                                      compact
+                                      label={roleMeta.label}
+                                      bg={roleMeta.bg}
+                                      color={roleMeta.color}
+                                      border={roleMeta.border}
+                                    />
+                                    {canEdit && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          title="Editar ocupación"
+                                          aria-label={`Editar ocupación de ${o.person.fullName}`}
+                                          onClick={() => openEditOccupancy(u, o)}
+                                          style={{
+                                            border: 0,
+                                            background: 'transparent',
+                                            cursor: 'pointer',
+                                            color: 'var(--muted-foreground)',
+                                            padding: '0 2px',
+                                            lineHeight: 1,
+                                          }}
+                                        >
+                                          <Pencil size={11} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="Quitar ocupación"
+                                          aria-label={`Quitar ocupación de ${o.person.fullName}`}
+                                          onClick={() => void handleDeleteOccupancy(o.id, o.person.fullName)}
+                                          style={{
+                                            border: 0,
+                                            background: 'transparent',
+                                            cursor: 'pointer',
+                                            color: '#b7544d',
+                                            padding: '0 2px',
+                                            fontWeight: 700,
+                                            lineHeight: 1,
+                                          }}
+                                        >
+                                          ×
+                                        </button>
+                                      </>
+                                    )}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <StatusBadge status={u.isActive ? 'ACTIVE' : 'INACTIVE'} />
+                          {u.suspendedUntil && new Date(u.suspendedUntil) > new Date() && (
+                            <div style={{ fontSize: '11px', color: '#b7544d', marginTop: '2px' }}>
+                              Suspendida hasta {u.suspendedUntil.slice(0, 10)}
+                            </div>
+                          )}
+                        </td>
+                        {canEdit && (
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <button type="button" className="h-btn-outline h-btn-sm" style={{ marginRight: '6px' }} onClick={() => openEditUnit(u)}>
+                              <Pencil size={12} /> Editar
+                            </button>
+                            <button
+                              type="button"
+                              className="h-btn-danger h-btn-sm"
+                              aria-label={`Eliminar unidad ${u.number}`}
+                              title={`Eliminar unidad ${u.number}`}
+                              onClick={() => void handleDeleteUnit(u)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        if (persons.length === 0) {
+          return (
+            <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
+              Aún no hay personas registradas.
+            </div>
+          );
+        }
+
+        return (
           <div className="h-table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Unidad</th>
-                  <th>Piso</th>
-                  <th>Tipología</th>
-                  <th>Dorm.</th>
-                  <th>Metraje</th>
-                  <th>Alícuota</th>
-                  <th>Ocupantes</th>
-                  <th>Estado</th>
+                  <th>Nombre</th>
+                  <th>Cédula (enmascarada)</th>
+                  <th>WhatsApp</th>
+                  <th>Correo</th>
                   {canEdit && <th style={{ textAlign: 'right' }}>Acciones</th>}
                 </tr>
               </thead>
               <tbody>
-                {units.map((u) => (
-                  <tr key={u.id}>
-                    <td style={{ fontWeight: 600 }}>{u.number}</td>
-                    <td>{u.floor}</td>
-                    <td>{u.unitType.name}</td>
-                    <td>{u.bedrooms ?? 1}</td>
-                    <td>{u.areaSqm ? `${u.areaSqm} m²` : '—'}</td>
-                    <td>
-                      <Money cents={u.monthlyFeeCents} />
-                      <div style={{ fontSize: '11px', color: 'var(--muted-foreground)' }}>
-                        {u.monthlyFeeIsManual ? 'Manual' : 'Automática'}
-                      </div>
+                {filteredPersons.length === 0 ? (
+                  <tr>
+                    <td colSpan={canEdit ? 5 : 4} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-foreground)' }}>
+                      Ninguna persona coincide con «{searchQuery}».
                     </td>
-                    <td style={{ fontSize: '12.5px' }}>
-                      {u.occupancies.length > 0 ? (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                          {u.occupancies.map((o) => {
-                            const roleMeta = getOccupancyRoleMeta(o.role);
-                            return (
-                              <span
-                                key={o.id}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '3px 8px 3px 10px',
-                                  borderRadius: '999px',
-                                  background: 'var(--muted)',
-                                  border: '1px solid var(--border)',
-                                  fontSize: '12px',
-                                }}
-                              >
-                                <span style={{ fontWeight: 500 }}>{o.person.fullName}</span>
-                                <DomainTag
-                                  compact
-                                  label={roleMeta.label}
-                                  bg={roleMeta.bg}
-                                  color={roleMeta.color}
-                                  border={roleMeta.border}
-                                />
-                                {canEdit && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      title="Editar ocupación"
-                                      aria-label={`Editar ocupación de ${o.person.fullName}`}
-                                      onClick={() => openEditOccupancy(u, o)}
-                                      style={{
-                                        border: 0,
-                                        background: 'transparent',
-                                        cursor: 'pointer',
-                                        color: 'var(--muted-foreground)',
-                                        padding: '0 2px',
-                                        lineHeight: 1,
-                                      }}
-                                    >
-                                      <Pencil size={11} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      title="Quitar ocupación"
-                                      aria-label={`Quitar ocupación de ${o.person.fullName}`}
-                                      onClick={() => void handleDeleteOccupancy(o.id, o.person.fullName)}
-                                      style={{
-                                        border: 0,
-                                        background: 'transparent',
-                                        cursor: 'pointer',
-                                        color: '#b7544d',
-                                        padding: '0 2px',
-                                        fontWeight: 700,
-                                        lineHeight: 1,
-                                      }}
-                                    >
-                                      ×
-                                    </button>
-                                  </>
-                                )}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td>
-                      <StatusBadge status={u.isActive ? 'ACTIVE' : 'INACTIVE'} />
-                      {u.suspendedUntil && new Date(u.suspendedUntil) > new Date() && (
-                        <div style={{ fontSize: '11px', color: '#b7544d', marginTop: '2px' }}>
-                          Suspendida hasta {u.suspendedUntil.slice(0, 10)}
-                        </div>
-                      )}
-                    </td>
-                    {canEdit && (
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <button type="button" className="h-btn-outline h-btn-sm" style={{ marginRight: '6px' }} onClick={() => openEditUnit(u)}>
-                          <Pencil size={12} /> Editar
-                        </button>
-                        <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeleteUnit(u)}>
-                          <Trash2 size={12} />
-                        </button>
-                      </td>
-                    )}
                   </tr>
-                ))}
+                ) : (
+                  filteredPersons.map((p) => (
+                    <tr key={p.id}>
+                      <td style={{ fontWeight: 600 }}>{p.fullName}</td>
+                      <td style={{ fontFamily: 'monospace' }}>{p.nationalId}</td>
+                      <td>{p.waPhone}</td>
+                      <td>{p.email ?? '—'}</td>
+                      {canEdit && (
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button type="button" className="h-btn-outline h-btn-sm" style={{ marginRight: '6px' }} onClick={() => openEditPerson(p)}>
+                            <Pencil size={12} /> Editar
+                          </button>
+                          <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeletePerson(p)}>
+                            <Trash2 size={12} /> Eliminar
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
-        )
-      ) : persons.length === 0 ? (
-        <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
-          Aún no hay personas registradas.
-        </div>
-      ) : (
-        <div className="h-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Nombre</th>
-                <th>Cédula (enmascarada)</th>
-                <th>WhatsApp</th>
-                <th>Correo</th>
-                {canEdit && <th style={{ textAlign: 'right' }}>Acciones</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {persons.map((p) => (
-                <tr key={p.id}>
-                  <td style={{ fontWeight: 600 }}>{p.fullName}</td>
-                  <td style={{ fontFamily: 'monospace' }}>{p.nationalId}</td>
-                  <td>{p.waPhone}</td>
-                  <td>{p.email ?? '—'}</td>
-                  {canEdit && (
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button type="button" className="h-btn-outline h-btn-sm" style={{ marginRight: '6px' }} onClick={() => openEditPerson(p)}>
-                        <Pencil size={12} /> Editar
-                      </button>
-                      <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeletePerson(p)}>
-                        <Trash2 size={12} /> Eliminar
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+        );
+      })()}
 
       <HabitatDrawer
         open={drawer === 'unit'}
@@ -850,7 +917,7 @@ export default function CadastrePage() {
               Suspensión administrativa de reservas hasta (opcional)
               <input type="date" value={uSuspendedUntil} onChange={(e) => setUSuspendedUntil(e.target.value)} className="h-input" />
               <span style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 400 }}>
-                Vacío = sin suspensión. Si tiene fecha futura, bloquea reservas de áreas comunales (R03).
+                Vacío = sin suspensión. Si tiene fecha futura, bloquea reservas de áreas comunales.
               </span>
             </label>
           )}
@@ -869,7 +936,7 @@ export default function CadastrePage() {
       <HabitatDrawer
         open={drawer === 'person'}
         title={editingPerson ? `Editar ${editingPerson.fullName}` : 'Nueva persona'}
-        subtitle="La cédula/pasaporte se cifra con AES-256-GCM y el teléfono se normaliza a E.164."
+        subtitle="La cédula/pasaporte se almacena cifrada y el teléfono se normaliza a formato internacional (+593…)."
         onClose={() => {
           setEditingPerson(null);
           setDrawer(null);

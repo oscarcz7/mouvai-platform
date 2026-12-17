@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { generateUuidV7, type TenantContext } from '@mouvai/domain';
+import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import type { WhatsAppSender } from './whatsapp-client.js';
 
 const DEFAULT_PENDING_TTL_MS = 15 * 60_000;
 const DEFAULT_HANDOFF_MS = 2 * 60 * 60_000; // 2 hours pause when staff takes over
@@ -200,5 +201,98 @@ export class ConversationStateService {
       });
       return { resumed: true };
     });
+  }
+
+  /** Returns recent inbound/outbound WhatsApp messages for a resident in human handoff. */
+  async getHandoffMessages(
+    ctx: TenantContext,
+    waId: string,
+    limit = 40,
+  ): Promise<
+    Array<{
+      id: string;
+      direction: string;
+      messageType: string;
+      bodyText: string | null;
+      receivedAt: string;
+    }>
+  > {
+    const cleanWaId = waId.replace(/^\+/, '').trim();
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const rows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          direction: string;
+          message_type: string;
+          body_text: string | null;
+          received_at: Date;
+        }>
+      >`
+        SELECT id, direction, message_type, body_text, received_at
+        FROM wa_messages
+        WHERE from_wa_id = ${cleanWaId}
+        ORDER BY received_at DESC
+        LIMIT ${safeLimit}
+      `;
+      return rows.reverse().map((r) => ({
+        id: r.id,
+        direction: r.direction,
+        messageType: r.message_type,
+        bodyText: r.body_text,
+        receivedAt: r.received_at instanceof Date ? r.received_at.toISOString() : String(r.received_at),
+      }));
+    });
+  }
+
+  /** Sends a direct human staff reply over WhatsApp and records it in wa_messages + audit_logs. */
+  async sendStaffReply(
+    ctx: TenantContext,
+    waId: string,
+    text: string,
+    sender?: WhatsAppSender,
+  ): Promise<{ sent: boolean; messageId: string }> {
+    const cleanWaId = waId.replace(/^\+/, '').trim();
+    const cleanText = text.trim();
+    if (!cleanText) {
+      throw new DomainError('EMPTY_REPLY', 'El mensaje no puede estar vacío.', 422);
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: ctx.tenantId },
+      select: { whatsappPhoneNumberId: true },
+    });
+    let waMessageId = `staff-${generateUuidV7()}`;
+    let sentViaMeta = false;
+    if (sender && tenant?.whatsappPhoneNumberId && process.env['WA_ACCESS_TOKEN']) {
+      waMessageId = await sender.sendText({
+        phoneNumberId: tenant.whatsappPhoneNumberId,
+        to: cleanWaId,
+        body: cleanText.slice(0, 4096),
+      });
+      sentViaMeta = true;
+    }
+
+    await this.prisma.withTenant(ctx, async (tx) => {
+      const msgId = generateUuidV7();
+      await tx.$executeRaw`
+        INSERT INTO wa_messages (id, tenant_id, wa_message_id, phone_number_id, from_wa_id, direction, message_type, body_text, raw_payload, received_at, processed_at)
+        VALUES (${msgId}::uuid, ${ctx.tenantId}::uuid, ${waMessageId}, ${tenant?.whatsappPhoneNumberId ?? 'dashboard'}, ${cleanWaId}, 'OUTBOUND', 'text', ${cleanText.slice(0, 4096)}, ${JSON.stringify({ source: 'staff_handoff', sentViaMeta })}::jsonb, now(), now())
+      `;
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'WA_STAFF_REPLY_SENT',
+          entity: 'WaMessage',
+          entityId: msgId,
+          channel: ctx.channel,
+          after: { waIdSuffix: cleanWaId.slice(-4), sentViaMeta },
+        },
+      });
+    });
+
+    return { sent: sentViaMeta, messageId: waMessageId };
   }
 }

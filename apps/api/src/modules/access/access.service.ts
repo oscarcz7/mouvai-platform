@@ -531,6 +531,7 @@ export class AccessService {
     return {
       reservationId: data.reservation.id,
       tenantName: data.tenant.name,
+      tenantLogoUrl: data.tenant.logoUrl ?? null,
       timezone: tz,
       amenities: data.reservation.amenities.map((a) => a.amenity),
       unitNumber: data.reservation.unit?.number ?? null,
@@ -577,7 +578,7 @@ export class AccessService {
 
     const data = await this.prisma.withTenant(systemCtx, async (tx) => {
       const [tenant, credential] = await Promise.all([
-        tx.tenant.findUnique({ where: { id: payload.tid }, select: { name: true, timezone: true } }),
+        tx.tenant.findUnique({ where: { id: payload.tid }, select: { name: true, timezone: true, logoUrl: true } }),
         tx.credential.findFirst({
           where: { id: payload.cid, tenantId: payload.tid },
           include: {
@@ -615,6 +616,7 @@ export class AccessService {
 
     return {
       tenantName: data.tenant.name,
+      tenantLogoUrl: data.tenant.logoUrl ?? null,
       timezone: data.tenant.timezone || 'America/Guayaquil',
       amenities: data.reservation.amenities.map((a) => a.amenity.name),
       unitNumber: data.reservation.unit?.number ?? null,

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Ban, CalendarDays, Check, Pencil, Plus, QrCode, Sparkles, X } from 'lucide-react';
+import { Ban, CalendarDays, Check, Pencil, Plus, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { QrTicketDrawer } from '../../../components/qr-ticket-drawer';
@@ -82,6 +82,8 @@ interface SimulationResult {
 export default function ReservationsPage() {
   const { me, tenantId, tenantTimezone, apiFetch } = useDashboard();
   const [rows, setRows] = useState<ReservationRow[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'CONFIRMED' | 'PENDING' | 'CANCELLED'>('ALL');
   const [amenities, setAmenities] = useState<AmenityOption[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -350,8 +352,8 @@ export default function ReservationsPage() {
     <section className="internal-page">
       <ModuleHero
         eyebrow="ÁREAS COMUNALES"
-        title="Reservas y calendario maestro"
-        description="Simulación en vivo con el motor de reglas (R01–R10), cálculo de combos y bloqueo transaccional de cupos."
+        title="Reservas y agenda de áreas"
+        description="Simulación en vivo de reglas y tarifas, combos de limpieza y bloqueo de cupos en tiempo real."
         icon={CalendarDays}
         actions={
           canManage && (
@@ -391,7 +393,7 @@ export default function ReservationsPage() {
         <article className="h-kpi-card">
           <span>En revisión / pago</span>
           <strong>{String(pendingCount).padStart(2, '0')}</strong>
-          <small>esperando comprobante</small>
+          <small>pendientes de aprobación o pago</small>
         </article>
         <article className="h-kpi-card">
           <span>Total histórico</span>
@@ -400,26 +402,93 @@ export default function ReservationsPage() {
         </article>
       </div>
 
-      {rows.length === 0 ? (
-        <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
-          Aún no hay reservas registradas en este edificio.
-        </div>
-      ) : (
-        <div className="h-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Área(s)</th>
-                <th>Unidad / Residente</th>
-                <th>Horario</th>
-                <th>Asistentes</th>
-                <th>Cobro</th>
-                <th>Estado</th>
-                {canManage && <th style={{ textAlign: 'right' }}>Acción</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
+      {(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const filteredRows = rows.filter((r) => {
+          if (statusFilter === 'CONFIRMED' && r.status !== 'CONFIRMED') return false;
+          if (
+            statusFilter === 'PENDING' &&
+            r.status !== 'PENDING_PAYMENT' &&
+            r.status !== 'PENDING_APPROVAL' &&
+            r.status !== 'IN_REVIEW'
+          ) {
+            return false;
+          }
+          if (statusFilter === 'CANCELLED' && r.status !== 'CANCELLED' && r.status !== 'REJECTED') {
+            return false;
+          }
+          if (!q) return true;
+          const areaText = r.amenities.map((a) => a.amenity.name).join(' ').toLowerCase();
+          const unitText = (r.unit?.number ?? '').toLowerCase();
+          const personText = (r.person?.fullName ?? '').toLowerCase();
+          return areaText.includes(q) || unitText.includes(q) || personText.includes(q);
+        });
+
+        if (rows.length === 0) {
+          return (
+            <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
+              Aún no hay reservas registradas en este edificio.
+            </div>
+          );
+        }
+
+        return (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {(
+                  [
+                    ['ALL', `Todas (${rows.length})`],
+                    ['CONFIRMED', `Confirmadas (${confirmedCount})`],
+                    ['PENDING', `Pendientes (${pendingCount})`],
+                    ['CANCELLED', 'Canceladas'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={statusFilter === key ? 'h-btn-dark h-btn-sm' : 'h-btn-outline h-btn-sm'}
+                    onClick={() => setStatusFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 1 300px', width: '100%' }}>
+                <Search size={15} style={{ color: 'var(--muted-foreground)' }} />
+                <input
+                  type="search"
+                  aria-label="Buscar reservas"
+                  placeholder="Buscar área, depto. o residente..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-input"
+                />
+              </div>
+            </div>
+
+            <div className="h-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Área(s)</th>
+                    <th>Unidad / Residente</th>
+                    <th>Horario</th>
+                    <th>Asistentes</th>
+                    <th>Cobro</th>
+                    <th>Estado</th>
+                    {canManage && <th style={{ textAlign: 'right' }}>Acción</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={canManage ? 7 : 6} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-foreground)' }}>
+                        Ninguna reserva coincide con el filtro actual.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRows.map((r) => (
                 <tr key={r.id}>
                   <td style={{ fontWeight: 600 }}>{r.amenities.map((a) => a.amenity.name).join(' + ')}</td>
                   <td>
@@ -495,11 +564,14 @@ export default function ReservationsPage() {
                     </td>
                   )}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        );
+      })()}
 
       <HabitatDrawer
         open={drawerOpen}

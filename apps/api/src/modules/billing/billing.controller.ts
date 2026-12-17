@@ -15,6 +15,7 @@ import { parseLimit } from '../../common/dto/query.js';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';
 import { BillingService } from './billing.service.js';
 import {
+  AddLedgerEntryDto,
   GenerateMonthlyFeesDto,
   RecordDepositMovementDto,
   RejectPaymentProofDto,
@@ -69,13 +70,31 @@ export class BillingController {
     return this.billingService.recordDepositMovement(requireTenant(ctx), body);
   }
 
-  @Roles('SUPERADMIN', 'ACCOUNTANT')
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT')
+  @Post('ledger-entries')
+  addLedgerEntry(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Body() body: AddLedgerEntryDto,
+  ) {
+    return this.billingService.addLedgerEntry(requireTenant(ctx), body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT')
   @Get('payment-proofs')
   listPaymentProofs(
     @CurrentTenant() ctx: TenantContext | undefined,
     @Query('status') status?: string,
   ) {
     return this.billingService.listPaymentProofs(requireTenant(ctx), parsePaymentProofStatus(status));
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT')
+  @Get('payment-proofs/:id/file')
+  getPaymentProofFile(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+  ) {
+    return this.billingService.getPaymentProofFile(requireTenant(ctx), id);
   }
 
   @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT')

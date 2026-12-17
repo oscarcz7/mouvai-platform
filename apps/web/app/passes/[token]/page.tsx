@@ -8,6 +8,7 @@ const API_URL = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000';
 
 interface PublicPassData {
   tenantName: string;
+  tenantLogoUrl?: string | null;
   timezone: string;
   amenities: string[];
   unitNumber: string | null;
@@ -137,17 +138,34 @@ export default function PublicPassPage() {
           boxShadow: '0 24px 60px rgba(0, 0, 0, 0.35)',
         }}
       >
-        <header style={{ background: '#0f172a', color: '#ffffff', padding: '22px 24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', letterSpacing: '0.09em', color: '#94a3b8', fontWeight: 600 }}>
-            <QrCode size={14} /> PASE DIGITAL DE ACCESO
+        <header style={{ background: '#0f172a', color: '#ffffff', padding: '22px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', letterSpacing: '0.09em', color: '#94a3b8', fontWeight: 600 }}>
+              <QrCode size={14} /> PASE DIGITAL DE ACCESO
+            </div>
+            <h1 style={{ fontSize: '22px', fontWeight: 700, margin: '6px 0 2px' }}>
+              {pass.amenities.join(' + ')}
+            </h1>
+            <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
+              {pass.tenantName}
+              {pass.unitNumber ? ` · Depto. ${pass.unitNumber}` : ''}
+            </div>
           </div>
-          <h1 style={{ fontSize: '22px', fontWeight: 700, margin: '6px 0 2px' }}>
-            {pass.amenities.join(' + ')}
-          </h1>
-          <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
-            {pass.tenantName}
-            {pass.unitNumber ? ` · Depto. ${pass.unitNumber}` : ''}
-          </div>
+          {pass.tenantLogoUrl && (
+            <img
+              src={pass.tenantLogoUrl}
+              alt={pass.tenantName}
+              style={{
+                width: '48px',
+                height: '48px',
+                borderRadius: '12px',
+                objectFit: 'cover',
+                background: '#ffffff',
+                border: '1px solid rgba(255,255,255,0.2)',
+                flexShrink: 0,
+              }}
+            />
+          )}
         </header>
 
         <section style={{ padding: '20px 24px', display: 'grid', gap: '12px', fontSize: '14px', color: '#1e293b' }}>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Car, Clock, LogIn, LogOut, Plus, Shield } from 'lucide-react';
+import { Car, Clock, LogIn, LogOut, Plus, Search, Shield, UserPlus } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -56,6 +56,15 @@ interface UnitOption {
   number: string;
 }
 
+interface ActiveReservationOption {
+  id: string;
+  startsAt: string;
+  endsAt: string;
+  status: string;
+  unit?: { id: string; number: string } | null;
+  amenities: Array<{ amenity: { name: string } }>;
+}
+
 const REFRESH_MS = 60_000;
 
 function formatMinutes(total: number): string {
@@ -69,9 +78,15 @@ export default function GaritaConsolePage() {
   const [parkingStatus, setParkingStatus] = useState<ParkingStatus | null>(null);
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
+  const [activeReservations, setActiveReservations] = useState<ActiveReservationOption[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [undeclaredOpen, setUndeclaredOpen] = useState(false);
+  const [undeclaredReservationId, setUndeclaredReservationId] = useState('');
+  const [undeclaredCount, setUndeclaredCount] = useState('1');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
@@ -80,16 +95,19 @@ export default function GaritaConsolePage() {
   const [nationalId, setNationalId] = useState('');
   const [plate, setPlate] = useState('');
   const [needsParking, setNeedsParking] = useState(true);
+  const [immediateCheckIn, setImmediateCheckIn] = useState(true);
 
   const loadLive = useCallback(async () => {
     if (!tenantId) return;
     try {
-      const [pk, vis] = await Promise.all([
+      const [pk, vis, res] = await Promise.all([
         apiFetch<ParkingStatus>('/visits/parking-status'),
         apiFetch<VisitRow[]>('/visits'),
+        apiFetch<ActiveReservationOption[]>('/reservations').catch(() => []),
       ]);
       setParkingStatus(pk);
       setVisits(vis);
+      setActiveReservations(res.filter((r) => r.status === 'CONFIRMED' && r.unit));
       setLastUpdated(new Date());
       setLoadError(null);
     } catch (err) {
@@ -134,7 +152,7 @@ export default function GaritaConsolePage() {
   async function handleRegister(e: FormEvent) {
     e.preventDefault();
     await runAction('register', async () => {
-      await apiFetch('/visits', {
+      const created = await apiFetch<{ id: string }>('/visits', {
         method: 'POST',
         body: {
           hostUnitId,
@@ -145,10 +163,44 @@ export default function GaritaConsolePage() {
           expectedAt: new Date().toISOString(),
         },
       });
+      if (immediateCheckIn && created?.id) {
+        await apiFetch(`/visits/${created.id}/check-in`, { method: 'POST', body: {} });
+      }
       setVisitorName('');
       setNationalId('');
       setPlate('');
       setDrawerOpen(false);
+      setToast(
+        immediateCheckIn
+          ? 'Visita registrada y marcada como ingresada.'
+          : 'Visita pre-registrada en la lista de espera.',
+      );
+    });
+  }
+
+  async function handleUndeclaredGuests(e: FormEvent) {
+    e.preventDefault();
+    const res = activeReservations.find((r) => r.id === undeclaredReservationId);
+    if (!res?.unit) {
+      setActionError('Selecciona una reserva confirmada con departamento asociado.');
+      return;
+    }
+    const count = Math.max(1, parseInt(undeclaredCount, 10) || 1);
+    await runAction('undeclared', async () => {
+      const result = await apiFetch<{ chargedCents?: number }>('/visits/undeclared-guests', {
+        method: 'POST',
+        body: {
+          unitId: res.unit!.id,
+          reservationId: res.id,
+          count,
+        },
+      });
+      setUndeclaredOpen(false);
+      setUndeclaredCount('1');
+      const dollars = result?.chargedCents ? ` ($${(result.chargedCents / 100).toFixed(2)})` : '';
+      setToast(
+        `Se registró el cargo por ${count} invitado(s) no declarado(s) al Depto. ${res.unit!.number}${dollars}.`,
+      );
     });
   }
 
@@ -165,6 +217,15 @@ export default function GaritaConsolePage() {
   }
 
   const spots = parkingStatus?.spots ?? [];
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredVisits = normalizedQuery
+    ? visits.filter(
+        (v) =>
+          v.visitorName.toLowerCase().includes(normalizedQuery) ||
+          v.nationalId.toLowerCase().includes(normalizedQuery) ||
+          (v.plate ?? '').toLowerCase().includes(normalizedQuery),
+      )
+    : visits;
   const description =
     parkingStatus?.configured && parkingStatus.freeMinutes !== null
       ? `Modo tablet táctil: tiempo de parqueaderos de visitas (alerta ${parkingStatus.alertMarginMinutes ?? 0} min antes de terminar el tiempo gratuito de ${formatMinutes(parkingStatus.freeMinutes)}).`
@@ -178,9 +239,33 @@ export default function GaritaConsolePage() {
         description={description}
         icon={Shield}
         actions={
-          <button type="button" className="h-btn-dark" style={{ minHeight: '44px', padding: '0 20px', fontSize: '14px' }} onClick={() => setDrawerOpen(true)}>
-            <Plus size={16} /> Registrar visita
-          </button>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="h-btn-outline"
+              style={{ minHeight: '44px', padding: '0 16px', fontSize: '14px' }}
+              onClick={() => {
+                setActionError(null);
+                setUndeclaredReservationId(activeReservations[0]?.id ?? '');
+                setUndeclaredCount('1');
+                setUndeclaredOpen(true);
+              }}
+            >
+              <UserPlus size={16} /> Invitado extra
+            </button>
+            <button
+              type="button"
+              className="h-btn-dark"
+              style={{ minHeight: '44px', padding: '0 20px', fontSize: '14px' }}
+              onClick={() => {
+                setActionError(null);
+                setImmediateCheckIn(true);
+                setDrawerOpen(true);
+              }}
+            >
+              <Plus size={16} /> Registrar visita
+            </button>
+          </div>
         }
       />
 
@@ -192,6 +277,7 @@ export default function GaritaConsolePage() {
           </button>
         </div>
       )}
+      {toast && <HabitatToast type="ok" text={toast} onClose={() => setToast(null)} />}
       {actionError && <HabitatToast type="err" text={actionError} onClose={() => setActionError(null)} />}
       {lastUpdated && (
         <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-foreground)' }}>
@@ -259,9 +345,25 @@ export default function GaritaConsolePage() {
       </div>
 
       <div className="h-table-wrap">
-        <div style={{ padding: '16px 20px 8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h2 style={{ margin: 0, fontSize: '16px' }}>Visitas recientes</h2>
-          <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>{visits.length} registros</span>
+        <div style={{ padding: '16px 20px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
+            <h2 style={{ margin: 0, fontSize: '16px' }}>Visitas recientes</h2>
+            <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+              {filteredVisits.length} de {visits.length} registros
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 1 280px', width: '100%' }}>
+            <Search size={15} style={{ color: 'var(--muted-foreground)' }} />
+            <input
+              type="search"
+              aria-label="Buscar visita por nombre, cédula o placa"
+              placeholder="Buscar nombre, cédula o placa..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-input"
+              style={{ minHeight: '38px' }}
+            />
+          </div>
         </div>
         <table>
           <thead>
@@ -274,14 +376,14 @@ export default function GaritaConsolePage() {
             </tr>
           </thead>
           <tbody>
-            {visits.length === 0 ? (
+            {filteredVisits.length === 0 ? (
               <tr>
                 <td colSpan={5} style={{ textAlign: 'center', color: 'var(--muted-foreground)', padding: '24px' }}>
-                  No hay visitas registradas hoy.
+                  {visits.length === 0 ? 'No hay visitas registradas hoy.' : 'Ninguna visita coincide con la búsqueda.'}
                 </td>
               </tr>
             ) : (
-              visits.map((v) => (
+              filteredVisits.map((v) => (
                 <tr key={v.id}>
                   <td>
                     <div style={{ fontWeight: 600 }}>{v.visitorName}</div>
@@ -358,16 +460,88 @@ export default function GaritaConsolePage() {
             <input type="checkbox" checked={needsParking} onChange={(e) => setNeedsParking(e.target.checked)} style={{ width: '18px', height: '18px' }} />
             Usa parqueadero de visitas
           </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '14px' }}>
+            <input type="checkbox" checked={immediateCheckIn} onChange={(e) => setImmediateCheckIn(e.target.checked)} style={{ width: '18px', height: '18px' }} />
+            Registrar entrada inmediata (1 clic)
+          </label>
           {actionError && <HabitatToast type="err" text={actionError} onClose={() => setActionError(null)} />}
           <div className="h-drawer-footer">
             <button type="button" className="h-btn-outline" style={{ minHeight: '44px' }} onClick={() => setDrawerOpen(false)}>
               Cancelar
             </button>
             <button type="submit" className="h-btn-dark" style={{ minHeight: '44px' }} disabled={busy === 'register'}>
-              {busy === 'register' ? 'Guardando…' : 'Guardar visita'}
+              {busy === 'register'
+                ? 'Guardando…'
+                : immediateCheckIn
+                  ? 'Registrar e ingresar'
+                  : 'Guardar visita'}
             </button>
           </div>
         </form>
+      </HabitatDrawer>
+
+      <HabitatDrawer
+        open={undeclaredOpen}
+        title="Registrar invitados no declarados"
+        subtitle="Aplica el cargo de invitado adicional al estado de cuenta de la unidad anfitriona de una reserva."
+        onClose={() => setUndeclaredOpen(false)}
+        width={440}
+      >
+        {activeReservations.length === 0 ? (
+          <div style={{ display: 'grid', gap: '14px' }}>
+            <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--muted-foreground)' }}>
+              No hay reservas confirmadas con departamento asociado en este momento.
+            </p>
+            <div className="h-drawer-footer">
+              <button type="button" className="h-btn-outline" style={{ minHeight: '44px' }} onClick={() => setUndeclaredOpen(false)}>
+                Cerrar
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleUndeclaredGuests} style={{ display: 'grid', gap: '14px' }}>
+            <label className="h-field">
+              Reserva confirmada
+              <SearchableSelect
+                value={undeclaredReservationId}
+                onChange={setUndeclaredReservationId}
+                searchPlaceholder="Buscar depto. o área..."
+                style={{ minHeight: '44px' }}
+                options={activeReservations.map((r) => {
+                  const areas = r.amenities.map((a) => a.amenity.name).join(' + ');
+                  const unitNum = r.unit?.number ?? '';
+                  return {
+                    value: r.id,
+                    label: `Depto. ${unitNum} · ${areas}`,
+                    keywords: `${unitNum} ${areas}`,
+                  };
+                })}
+              />
+            </label>
+            <label className="h-field">
+              Cantidad de invitados no declarados
+              <input
+                type="number"
+                min={1}
+                max={50}
+                required
+                value={undeclaredCount}
+                onChange={(e) => setUndeclaredCount(e.target.value)}
+                className="h-input"
+                style={{ minHeight: '44px' }}
+              />
+            </label>
+            {actionError && <HabitatToast type="err" text={actionError} onClose={() => setActionError(null)} />}
+            <div className="h-drawer-footer">
+              <button type="button" className="h-btn-outline" style={{ minHeight: '44px' }} onClick={() => setUndeclaredOpen(false)}>
+                Cancelar
+              </button>
+              <button type="submit" className="h-btn-dark" style={{ minHeight: '44px' }} disabled={busy === 'undeclared'}>
+                {busy === 'undeclared' ? 'Aplicando cargo…' : 'Registrar cargo'}
+              </button>
+            </div>
+          </form>
+        )}
       </HabitatDrawer>
     </section>
   );

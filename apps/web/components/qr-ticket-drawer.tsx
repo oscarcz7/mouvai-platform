@@ -16,6 +16,7 @@ import { useDashboard } from '../lib/dashboard-context';
 export interface ReservationTicketData {
   reservationId: string;
   tenantName: string;
+  tenantLogoUrl?: string | null;
   timezone: string;
   amenities: Array<{ id: string; code: string; name: string }>;
   unitNumber: string | null;
@@ -321,12 +322,21 @@ export function QrTicketDrawer({
               boxShadow: '0 8px 24px rgba(15, 23, 42, 0.06)',
             }}
           >
-            <div style={{ background: '#0f172a', color: '#fff', padding: '16px 20px' }}>
-              <div style={{ fontSize: '11px', letterSpacing: '0.08em', color: '#94a3b8', fontWeight: 600 }}>
-                TICKET DE RESERVA · {ticket.tenantName.toUpperCase()}
-              </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}>
-                {ticket.amenities.map((a) => a.name).join(' + ')}
+            <div style={{ background: '#0f172a', color: '#fff', padding: '16px 20px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+              {ticket.tenantLogoUrl && (
+                <img
+                  src={ticket.tenantLogoUrl}
+                  alt={ticket.tenantName}
+                  style={{ width: '40px', height: '40px', borderRadius: '10px', objectFit: 'cover', background: '#fff', flexShrink: 0 }}
+                />
+              )}
+              <div>
+                <div style={{ fontSize: '11px', letterSpacing: '0.08em', color: '#94a3b8', fontWeight: 600 }}>
+                  TICKET DE RESERVA · {ticket.tenantName.toUpperCase()}
+                </div>
+                <div style={{ fontSize: '18px', fontWeight: 700, marginTop: '4px' }}>
+                  {ticket.amenities.map((a) => a.name).join(' + ')}
+                </div>
               </div>
             </div>
 

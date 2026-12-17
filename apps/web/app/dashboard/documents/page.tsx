@@ -8,9 +8,11 @@ import {
   Check,
   Download,
   FileText,
+  MessageSquare,
   MessageSquareOff,
   Play,
   RefreshCw,
+  Send,
   Sparkles,
   Trash2,
   Upload,
@@ -67,6 +69,25 @@ interface ActiveHandoffRow {
   personName: string | null;
 }
 
+interface HandoffMessageRow {
+  id: string;
+  direction: string;
+  messageType: string;
+  bodyText: string | null;
+  receivedAt: string;
+}
+
+function tryParseDraft(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const CATEGORY_LABELS: Record<TenantDocumentRow['category'], string> = {
   MANUAL: 'Manual de áreas',
   BYLAWS: 'Reglamento interno',
@@ -102,6 +123,10 @@ export default function DocumentsAndOnboardingPage() {
   const [handoffs, setHandoffs] = useState<ActiveHandoffRow[]>([]);
   const [selectedDraft, setSelectedDraft] = useState<OnboardingDraftRow | null>(null);
   const [draftJsonText, setDraftJsonText] = useState('');
+  const [selectedHandoff, setSelectedHandoff] = useState<ActiveHandoffRow | null>(null);
+  const [handoffMessages, setHandoffMessages] = useState<HandoffMessageRow[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [replyText, setReplyText] = useState('');
 
   const [uploadDrawer, setUploadDrawer] = useState(false);
   const [replaceTarget, setReplaceTarget] = useState<TenantDocumentRow | null>(null);
@@ -352,6 +377,52 @@ export default function DocumentsAndOnboardingPage() {
     }
   }
 
+  async function openHandoffChat(h: ActiveHandoffRow) {
+    setSelectedHandoff(h);
+    setLoadingMessages(true);
+    try {
+      const msgs = await apiFetch<HandoffMessageRow[]>(`/messaging/handoffs/${encodeURIComponent(h.waId)}/messages`);
+      setHandoffMessages(msgs);
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'No se pudo cargar el historial del chat.' });
+    } finally {
+      setLoadingMessages(false);
+    }
+  }
+
+  async function handleSendHandoffReply(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedHandoff || !replyText.trim()) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ sent: boolean }>(`/messaging/handoffs/${encodeURIComponent(selectedHandoff.waId)}/reply`, {
+        method: 'POST',
+        body: { text: replyText.trim() },
+      });
+      setReplyText('');
+      setFeedback({
+        type: 'ok',
+        text: res.sent
+          ? 'Respuesta enviada al residente por WhatsApp.'
+          : 'Respuesta guardada en el historial (WhatsApp Cloud API no está conectado en este entorno).',
+      });
+      await openHandoffChat(selectedHandoff);
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'No se pudo enviar la respuesta.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function updateDraftField(mutate: (cfg: Record<string, unknown>) => void) {
+    const parsed = tryParseDraft(draftJsonText);
+    if (!parsed) return;
+    const next = JSON.parse(JSON.stringify(parsed)) as Record<string, unknown>;
+    mutate(next);
+    setDraftJsonText(JSON.stringify(next, null, 2));
+  }
+
   async function handleResumeHandoff(waId: string) {
     setBusy(true);
     setFeedback(null);
@@ -417,9 +488,9 @@ export default function DocumentsAndOnboardingPage() {
           <small>{readyDocsCount} listos para consulta</small>
         </article>
         <article className="h-kpi-card">
-          <span>Fragmentos en RAG</span>
+          <span>Secciones indexadas</span>
           <strong>{totalChunks}</strong>
-          <small>indexados para WhatsApp</small>
+          <small>listas para respuestas WhatsApp</small>
         </article>
         <article className="h-kpi-card">
           <span>Borradores IA</span>
@@ -594,15 +665,15 @@ export default function DocumentsAndOnboardingPage() {
           )}
 
           {selectedDraft && (
-            <div className="h-panel" style={{ display: 'grid', gap: '14px' }}>
+            <div className="h-panel" style={{ display: 'grid', gap: '16px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '16px' }}>Revisión de borrador IA</h3>
                   <p style={{ margin: '2px 0 0', fontSize: '12.5px', color: 'var(--muted-foreground)' }}>
-                    La IA propone valores pero nunca modifica el edificio sin tu aprobación (ADR-0009).
+                    Revisa y ajusta los valores propuestos antes de aplicarlos al edificio. Nada cambia sin tu aprobación.
                   </p>
                 </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   {selectedDraft.status !== 'APPLIED' && selectedDraft.status !== 'DISCARDED' && (
                     <>
                       <button
@@ -627,62 +698,331 @@ export default function DocumentsAndOnboardingPage() {
               {Array.isArray(selectedDraft.missingDecisions) && selectedDraft.missingDecisions.length > 0 && (
                 <div style={{ padding: '12px 14px', borderRadius: '12px', background: '#fdf5e6', border: '1px solid #ebd3a7', display: 'grid', gap: '8px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', color: '#8a6816' }}>
-                    <AlertTriangle size={14} /> Vacíos detectados en el documento ({selectedDraft.missingDecisions.length})
+                    <AlertTriangle size={14} /> Puntos no especificados en el documento ({selectedDraft.missingDecisions.length})
                   </div>
                   {selectedDraft.missingDecisions.map((m, idx) => (
                     <div key={idx} style={{ fontSize: '12.5px', borderTop: idx > 0 ? '1px solid #f0dfb8' : undefined, paddingTop: idx > 0 ? '6px' : 0 }}>
                       <div>
-                        <code>{m.fieldPath}</code> — <strong>{m.question}</strong>
+                        <strong>{m.question}</strong>
                       </div>
                       <div style={{ color: 'var(--muted-foreground)', fontSize: '12px' }}>
-                        Valor provisional: {m.suggestedDefault} · {m.reason}
+                        Valor sugerido: <strong>{m.suggestedDefault}</strong> · {m.reason}
                       </div>
                     </div>
                   ))}
                 </div>
               )}
 
-              <label className="h-field">
-                Configuración estructurada editable (JSON)
-                <textarea
-                  rows={16}
-                  disabled={selectedDraft.status === 'APPLIED'}
-                  value={draftJsonText}
-                  onChange={(e) => setDraftJsonText(e.target.value)}
-                  className="h-input"
-                  style={{ fontFamily: 'monospace', fontSize: '12px' }}
-                />
-              </label>
+              {(() => {
+                const parsed = tryParseDraft(draftJsonText);
+                const disabled = selectedDraft.status === 'APPLIED' || selectedDraft.status === 'DISCARDED';
+                if (!parsed) {
+                  return (
+                    <div className="h-notice h-notice-err">
+                      <span>El JSON avanzado tiene un error de sintaxis. Corrígelo abajo para ver el editor visual.</span>
+                    </div>
+                  );
+                }
+                const s = (parsed.settings ?? {}) as Record<string, unknown>;
+                const pk = (parsed.parking ?? {}) as Record<string, unknown>;
+                const ams = Array.isArray(parsed.amenities) ? (parsed.amenities as Array<Record<string, unknown>>) : [];
+                const uts = Array.isArray(parsed.unitTypes) ? (parsed.unitTypes as Array<Record<string, unknown>>) : [];
+                const cancelPolicy = (s.cancellationPolicy ?? {}) as Record<string, unknown>;
+
+                return (
+                  <div style={{ display: 'grid', gap: '16px' }}>
+                    <div style={{ padding: '14px 16px', borderRadius: '12px', border: '1px solid var(--border)', background: 'var(--background)', display: 'grid', gap: '12px' }}>
+                      <strong style={{ fontSize: '13.5px' }}>Parámetros generales propuestos</strong>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
+                        <label className="h-field">
+                          Garantía requerida (USD)
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={disabled}
+                            value={((Number(s.depositRequiredCents ?? 0) || 0) / 100).toFixed(2)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const st = ((cfg.settings ?? {}) as Record<string, unknown>);
+                                st.depositRequiredCents = Math.round(Number(e.target.value || 0) * 100);
+                                cfg.settings = st;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                        <label className="h-field">
+                          Tolerancia de mora (meses)
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            value={String(s.arrearsToleranceMonths ?? 2)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const st = ((cfg.settings ?? {}) as Record<string, unknown>);
+                                st.arrearsToleranceMonths = Number(e.target.value || 0);
+                                cfg.settings = st;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                        <label className="h-field">
+                          Anticipación general (horas)
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            value={String(s.generalAdvanceHours ?? 24)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const st = ((cfg.settings ?? {}) as Record<string, unknown>);
+                                st.generalAdvanceHours = Number(e.target.value || 0);
+                                cfg.settings = st;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                        <label className="h-field">
+                          Cancelación sin penalidad (h)
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            value={String(cancelPolicy.minHoursBefore ?? 24)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const st = ((cfg.settings ?? {}) as Record<string, unknown>);
+                                const cp = ((st.cancellationPolicy ?? {}) as Record<string, unknown>);
+                                cp.minHoursBefore = Number(e.target.value || 0);
+                                cp.cleaningFeeHandling = cp.cleaningFeeHandling ?? 'NON_REFUNDABLE';
+                                st.cancellationPolicy = cp;
+                                cfg.settings = st;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                        <label className="h-field">
+                          Parqueos de visitas (puestos)
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            value={String(pk.spots ?? 0)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const p = ((cfg.parking ?? {}) as Record<string, unknown>);
+                                p.spots = Number(e.target.value || 0);
+                                cfg.parking = p;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                        <label className="h-field">
+                          Cortesía parqueo (min)
+                          <input
+                            type="number"
+                            min="0"
+                            disabled={disabled}
+                            value={String(pk.freeMinutes ?? 180)}
+                            onChange={(e) =>
+                              updateDraftField((cfg) => {
+                                const p = ((cfg.parking ?? {}) as Record<string, unknown>);
+                                p.freeMinutes = Number(e.target.value || 0);
+                                cfg.parking = p;
+                              })
+                            }
+                            className="h-input"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'grid', gap: '8px' }}>
+                      <strong style={{ fontSize: '13.5px' }}>
+                        Áreas comunales detectadas ({ams.length}) · Tipologías ({uts.length})
+                      </strong>
+                      {ams.length > 0 && (
+                        <div className="h-table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Área</th>
+                                <th>Modo</th>
+                                <th>Aforo</th>
+                                <th>Duración máx.</th>
+                                <th>Limpieza</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {ams.map((a, idx) => (
+                                <tr key={idx}>
+                                  <td style={{ fontWeight: 600 }}>
+                                    {String(a.name ?? a.code ?? 'Área')}
+                                    <span style={{ marginLeft: '6px', fontSize: '11px', fontFamily: 'monospace', color: 'var(--muted-foreground)' }}>
+                                      {String(a.code ?? '')}
+                                    </span>
+                                  </td>
+                                  <td>{String(a.mode ?? 'SHARED')}</td>
+                                  <td>{String(a.capacity ?? 10)} pers.</td>
+                                  <td>{String(a.maxDurationMinutes ?? 120)} min</td>
+                                  <td>USD {((Number(a.cleaningFeeCents ?? 0) || 0) / 100).toFixed(2)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <details style={{ borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
+                <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600, color: 'var(--muted-foreground)' }}>
+                  Modo avanzado: ver o editar configuración completa (JSON)
+                </summary>
+                <div style={{ marginTop: '10px' }}>
+                  <textarea
+                    rows={14}
+                    disabled={selectedDraft.status === 'APPLIED' || selectedDraft.status === 'DISCARDED'}
+                    value={draftJsonText}
+                    onChange={(e) => setDraftJsonText(e.target.value)}
+                    className="h-input"
+                    style={{ fontFamily: 'monospace', fontSize: '12px' }}
+                  />
+                </div>
+              </details>
             </div>
           )}
         </div>
       )}
 
       {tab === 'handoffs' && canManage && (
-        <div style={{ display: 'grid', gap: '10px' }}>
+        <div style={{ display: 'grid', gap: '14px' }}>
           {handoffs.length === 0 ? (
             <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <MessageSquareOff size={15} /> No hay conversaciones pausadas en atención humana en este momento.
             </div>
           ) : (
-            handoffs.map((h) => (
-              <div key={h.waId} className="h-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 18px' }}>
-                <div>
-                  <strong style={{ fontSize: '14px' }}>{h.personName ?? 'Residente'}</strong>
-                  <div style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
-                    +{h.waId} · Bot pausado hasta {formatDateTimeInZone(h.handoffUntil, tenantTimezone)}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', alignItems: 'start' }}>
+              <div style={{ display: 'grid', gap: '10px' }}>
+                {handoffs.map((h) => (
+                  <div
+                    key={h.waId}
+                    className="h-panel"
+                    onClick={() => void openHandoffChat(h)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '14px 16px',
+                      cursor: 'pointer',
+                      borderColor: selectedHandoff?.waId === h.waId ? 'var(--primary)' : undefined,
+                      background: selectedHandoff?.waId === h.waId ? '#fdf7f2' : undefined,
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: '14px' }}>{h.personName ?? 'Residente'}</strong>
+                      <div style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                        +{h.waId} · Pausado hasta {formatDateTimeInZone(h.handoffUntil, tenantTimezone)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="h-btn-outline h-btn-sm"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleResumeHandoff(h.waId);
+                      }}
+                    >
+                      <Play size={12} /> Reactivar bot
+                    </button>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  className="h-btn-dark h-btn-sm"
-                  disabled={busy}
-                  onClick={() => void handleResumeHandoff(h.waId)}
-                >
-                  <Play size={12} /> Reactivar bot
-                </button>
+                ))}
               </div>
-            ))
+
+              <div className="h-panel" style={{ display: 'grid', gap: '12px' }}>
+                {selectedHandoff ? (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: '10px' }}>
+                      <div>
+                        <strong style={{ fontSize: '14.5px' }}>{selectedHandoff.personName ?? 'Residente'}</strong>
+                        <div style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>+{selectedHandoff.waId}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="h-btn-dark h-btn-sm"
+                        disabled={busy}
+                        onClick={() => void handleResumeHandoff(selectedHandoff.waId)}
+                      >
+                        <Play size={12} /> Devolver al asistente
+                      </button>
+                    </div>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gap: '8px',
+                        maxHeight: '320px',
+                        overflowY: 'auto',
+                        padding: '8px',
+                        borderRadius: '10px',
+                        background: 'var(--background)',
+                      }}
+                    >
+                      {loadingMessages ? (
+                        <span style={{ fontSize: '12.5px', color: 'var(--muted-foreground)' }}>Cargando mensajes…</span>
+                      ) : handoffMessages.length === 0 ? (
+                        <span style={{ fontSize: '12.5px', color: 'var(--muted-foreground)' }}>Sin mensajes recientes registrados.</span>
+                      ) : (
+                        handoffMessages.map((m) => (
+                          <div
+                            key={m.id}
+                            style={{
+                              justifySelf: m.direction === 'OUTBOUND' ? 'end' : 'start',
+                              maxWidth: '85%',
+                              padding: '8px 12px',
+                              borderRadius: '12px',
+                              background: m.direction === 'OUTBOUND' ? '#28251f' : '#ffffff',
+                              color: m.direction === 'OUTBOUND' ? '#ffffff' : 'var(--foreground)',
+                              border: m.direction === 'OUTBOUND' ? 'none' : '1px solid var(--border)',
+                              fontSize: '13px',
+                            }}
+                          >
+                            <div>{m.bodyText || `[${m.messageType}]`}</div>
+                            <div style={{ fontSize: '10.5px', opacity: 0.7, marginTop: '3px' }}>
+                              {formatDateTimeInZone(m.receivedAt, tenantTimezone)}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form onSubmit={handleSendHandoffReply} style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder="Escribe una respuesta directa por WhatsApp..."
+                        className="h-input"
+                        style={{ flex: 1 }}
+                      />
+                      <button type="submit" className="h-btn-dark" disabled={busy || !replyText.trim()}>
+                        <Send size={14} /> Enviar
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-foreground)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <MessageSquare size={15} /> Selecciona una conversación para ver el historial y responder al residente.
+                  </p>
+                )}
+              </div>
+            </div>
           )}
         </div>
       )}

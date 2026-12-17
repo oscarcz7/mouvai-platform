@@ -1062,7 +1062,7 @@ export default function BuildingConfigPage() {
               disabled={!canEdit}
               onChange={setConfirmWithCleaning}
               title="Confirmar reservas con limpieza de inmediato (cuenta por pagar)"
-              description="Emite el pase QR al instante y registra la tarifa de limpieza como saldo pendiente de la unidad (ADR-0008). Si está desactivado, la reserva espera aprobación del comprobante antes de emitir QR."
+              description="Emite el pase QR al instante y registra la tarifa de limpieza como saldo pendiente de la unidad. Si está desactivado, la reserva espera aprobación del comprobante antes de emitir QR."
             />
           </ConfigSectionCard>
 
@@ -1212,7 +1212,7 @@ export default function BuildingConfigPage() {
                 className="h-input"
               />
               <span style={{ fontSize: '11.5px', color: 'var(--muted-foreground)', fontWeight: 400 }}>
-                Solo orienta el tono y saludo; las reglas operativas, tarifas y confirmaciones siempre las decide el motor determinístico (ADR-0003). Para cargar manuales o reglamentos usa «Documentos e IA».
+                Solo orienta el tono y saludo; las reglas operativas, tarifas y confirmaciones siempre las decide el motor del edificio. Para cargar manuales o reglamentos usa «Documentos e IA».
               </span>
             </label>
           </ConfigSectionCard>

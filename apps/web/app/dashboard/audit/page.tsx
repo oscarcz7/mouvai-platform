@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, Download } from 'lucide-react';
+import { Activity, Download, Search } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
 import { DomainTag, ModuleHero } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -34,6 +34,7 @@ export default function AuditPage() {
   const activeTenantCode = me.tenants.find((t) => t.id === tenantId)?.code ?? 'edificio';
   const [logs, setLogs] = useState<AuditRow[]>([]);
   const [summary, setSummary] = useState<ReportSummary | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const loadData = useCallback(async () => {
     if (!tenantId) return;
@@ -128,45 +129,84 @@ export default function AuditPage() {
         </div>
       )}
 
-      <div className="h-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Acción</th>
-              <th>Entidad</th>
-              <th>Canal</th>
-            </tr>
-          </thead>
-          <tbody>
-            {logs.length === 0 ? (
-              <tr>
-                <td colSpan={4} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-foreground)' }}>
-                  No hay eventos registrados aún.
-                </td>
-              </tr>
-            ) : (
-              logs.map((l) => {
-                const channelMeta = getAuditChannelMeta(l.channel);
-                return (
-                  <tr key={l.id}>
-                    <td style={{ fontSize: '12.5px', color: 'var(--muted-foreground)' }}>
-                      {formatDateTimeInZone(l.createdAt, tenantTimezone, { dateStyle: 'short', timeStyle: 'medium' })}
-                    </td>
-                    <td style={{ fontWeight: 600 }} title={l.action}>
-                      {getAuditActionLabel(l.action)}
-                    </td>
-                    <td title={l.entity}>{getAuditEntityLabel(l.entity)}</td>
-                    <td>
-                      <DomainTag compact label={channelMeta.label} bg={channelMeta.bg} color={channelMeta.color} title={l.channel} />
+      {(() => {
+        const q = searchQuery.trim().toLowerCase();
+        const filteredLogs = q
+          ? logs.filter((l) => {
+              const actionLabel = getAuditActionLabel(l.action).toLowerCase();
+              const entityLabel = getAuditEntityLabel(l.entity).toLowerCase();
+              const channelLabel = getAuditChannelMeta(l.channel).label.toLowerCase();
+              return (
+                actionLabel.includes(q) ||
+                l.action.toLowerCase().includes(q) ||
+                entityLabel.includes(q) ||
+                l.entity.toLowerCase().includes(q) ||
+                channelLabel.includes(q) ||
+                l.channel.toLowerCase().includes(q)
+              );
+            })
+          : logs;
+        return (
+          <div className="h-table-wrap">
+            <div style={{ padding: '14px 20px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600 }}>
+                Eventos recientes{' '}
+                <span style={{ fontWeight: 400, color: 'var(--muted-foreground)' }}>
+                  ({filteredLogs.length} de {logs.length})
+                </span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 1 300px', width: '100%' }}>
+                <Search size={15} style={{ color: 'var(--muted-foreground)' }} />
+                <input
+                  type="search"
+                  aria-label="Filtrar bitácora"
+                  placeholder="Filtrar por acción, entidad o canal..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-input"
+                />
+              </div>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Acción</th>
+                  <th>Entidad</th>
+                  <th>Canal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-foreground)' }}>
+                      {logs.length === 0 ? 'No hay eventos registrados aún.' : 'Ningún evento coincide con el filtro.'}
                     </td>
                   </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+                ) : (
+                  filteredLogs.map((l) => {
+                    const channelMeta = getAuditChannelMeta(l.channel);
+                    return (
+                      <tr key={l.id}>
+                        <td style={{ fontSize: '12.5px', color: 'var(--muted-foreground)' }}>
+                          {formatDateTimeInZone(l.createdAt, tenantTimezone, { dateStyle: 'short', timeStyle: 'medium' })}
+                        </td>
+                        <td style={{ fontWeight: 600 }} title={l.action}>
+                          {getAuditActionLabel(l.action)}
+                        </td>
+                        <td title={l.entity}>{getAuditEntityLabel(l.entity)}</td>
+                        <td>
+                          <DomainTag compact label={channelMeta.label} bg={channelMeta.bg} color={channelMeta.color} title={l.channel} />
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
     </section>
   );
 }

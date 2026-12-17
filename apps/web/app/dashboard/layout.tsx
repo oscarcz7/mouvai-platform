@@ -109,7 +109,9 @@ function Shell({ children }: { children: ReactNode }) {
   const currentItem = visibleItems.find((item) => item.href === pathname);
   const isSuperAdmin = me.role === 'SUPERADMIN';
   const homeHref = me.role === 'GUARD' ? '/dashboard/garita' : '/dashboard';
-  const activeTenantName = me.tenants.find((t) => t.id === tenantId)?.name ?? 'Plataforma Residencial';
+  const activeTenant = me.tenants.find((t) => t.id === tenantId);
+  const activeTenantName = activeTenant?.name ?? 'Plataforma Residencial';
+  const activeTenantLogo = activeTenant?.logoUrl ?? null;
 
   const isFloatingOpen = collapsed && hoverExpanded;
   const showLabels = !collapsed || hoverExpanded;
@@ -134,8 +136,16 @@ function Shell({ children }: { children: ReactNode }) {
               aria-label={`Inicio de ${PLATFORM_NAME}`}
               title={PLATFORM_NAME}
             >
-              <span className="brand-mark">
-                <Building2 size={19} strokeWidth={2.3} />
+              <span className="brand-mark" style={activeTenantLogo ? { overflow: 'hidden', padding: 0 } : undefined}>
+                {activeTenantLogo ? (
+                  <img
+                    src={activeTenantLogo}
+                    alt={activeTenantName}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <Building2 size={19} strokeWidth={2.3} />
+                )}
               </span>
               {showLabels && (
                 <span className="sidebar-brand-name">

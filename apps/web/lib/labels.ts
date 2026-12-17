@@ -119,6 +119,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   ONBOARDING_DRAFT_UPDATED: 'Borrador IA editado',
   ONBOARDING_DRAFT_APPLIED: 'Borrador IA aplicado',
   WA_HANDOFF_RESUMED: 'Bot WhatsApp reactivado',
+  WA_STAFF_REPLY_SENT: 'Respuesta manual por WhatsApp',
   PARKING_CONFIG_UPDATED: 'Parqueaderos actualizados',
   LEDGER_ENTRY_CREATED: 'Movimiento registrado',
   MONTHLY_FEES_GENERATED: 'Alícuotas generadas',
@@ -165,6 +166,10 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   Reader: 'Lector QR',
   Visit: 'Visita',
   Ticket: 'Incidencia',
+  WaConversationState: 'Atención WhatsApp',
+  WaMessage: 'Mensaje WhatsApp',
+  TenantDocument: 'Documento del edificio',
+  TenantOnboardingDraft: 'Borrador IA',
 };
 
 const AUDIT_CHANNEL_META: Record<string, TagStyle> = {

@@ -6,6 +6,7 @@ export interface StaffTenant {
   name: string;
   /** IANA timezone of the building (dates are shown and entered in this zone). */
   timezone?: string;
+  logoUrl?: string | null;
 }
 
 export interface StaffProfile {

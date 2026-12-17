@@ -315,12 +315,38 @@ export class BillingService {
   }
 
   async listPaymentProofs(ctx: TenantContext, status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
-    return this.prisma.withTenant(ctx, (tx) =>
-      tx.paymentProof.findMany({
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const proofs = await tx.paymentProof.findMany({
         where: { tenantId: ctx.tenantId, ...(status ? { status } : {}) },
         orderBy: { createdAt: 'desc' },
-      }),
-    );
+      });
+      if (proofs.length === 0) return [];
+      const files = await tx.paymentProofFile.findMany({
+        where: { tenantId: ctx.tenantId, paymentProofId: { in: proofs.map((p) => p.id) } },
+        select: { paymentProofId: true, mimeType: true },
+      });
+      const fileByProofId = new Map(files.map((f) => [f.paymentProofId, f.mimeType]));
+      return proofs.map((p) => ({
+        ...p,
+        hasFile: fileByProofId.has(p.id),
+        fileMimeType: fileByProofId.get(p.id) ?? null,
+      }));
+    });
+  }
+
+  async getPaymentProofFile(ctx: TenantContext, proofId: string): Promise<{ mimeType: string; dataUrl: string } | null> {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const file = await tx.paymentProofFile.findFirst({
+        where: { tenantId: ctx.tenantId, paymentProofId: proofId },
+        select: { mimeType: true, content: true },
+      });
+      if (!file) return null;
+      const base64 = Buffer.from(file.content).toString('base64');
+      return {
+        mimeType: file.mimeType,
+        dataUrl: `data:${file.mimeType};base64,${base64}`,
+      };
+    });
   }
 
   async submitPaymentProof(
@@ -334,6 +360,8 @@ export class BillingService {
       transferDate: string;
       reference: string;
       extractedBy?: 'HUMAN' | 'AI';
+      fileBase64?: string;
+      fileMimeType?: string;
     },
   ) {
     if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
@@ -372,6 +400,25 @@ export class BillingService {
           status: 'PENDING',
         },
       });
+
+      if (input.fileBase64) {
+        const mime = (input.fileMimeType ?? 'image/jpeg').trim().toLowerCase();
+        if (!mime.startsWith('image/') && mime !== 'application/pdf') {
+          throw new DomainError('INVALID_PROOF_FILE_TYPE', 'Solo se admiten imágenes o PDF como comprobante.', 422);
+        }
+        const bytes = Buffer.from(input.fileBase64, 'base64');
+        if (bytes.length > 0 && bytes.length <= 6 * 1024 * 1024) {
+          await tx.paymentProofFile.create({
+            data: {
+              id: generateUuidV7(),
+              tenantId: ctx.tenantId,
+              paymentProofId: proof.id,
+              mimeType: mime,
+              content: bytes,
+            },
+          });
+        }
+      }
 
       if (input.reservationId) {
         await tx.reservation.updateMany({

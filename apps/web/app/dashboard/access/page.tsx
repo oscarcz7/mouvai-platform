@@ -438,10 +438,51 @@ export default function AccessControlPage() {
         </table>
       </div>
 
+      <div className="h-table-wrap">
+        <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h2 style={{ margin: 0, fontSize: '15px', fontWeight: 700 }}>Lecturas QR recientes ({events.length})</h2>
+          <span style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>Registro de accesos reportados por los lectores</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Fecha</th>
+              <th>Lector</th>
+              <th>Credencial</th>
+              <th>Resultado</th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.length === 0 ? (
+              <tr>
+                <td colSpan={4} style={{ color: 'var(--muted-foreground)', padding: '20px' }}>
+                  Sin lecturas registradas todavía.
+                </td>
+              </tr>
+            ) : (
+              events.map((ev) => (
+                <tr key={ev.id}>
+                  <td style={{ fontSize: '12.5px', whiteSpace: 'nowrap' }}>
+                    {formatDateTimeInZone(ev.occurredAt, tenantTimezone)}
+                  </td>
+                  <td>{ev.reader ? `${ev.reader.name} (${ev.reader.code})` : '—'}</td>
+                  <td style={{ fontFamily: 'ui-monospace, monospace', fontSize: '12.5px' }}>
+                    {ev.employeeNo ?? ev.credentialCode ?? '—'}
+                  </td>
+                  <td>
+                    <StatusBadge status={ev.result === 'GRANTED' ? 'CONFIRMED' : 'REJECTED'} />
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
       <HabitatDrawer
         open={drawerOpen}
-        title={editingId ? 'Editar lector Hikvision' : 'Nuevo lector Hikvision'}
-        subtitle="Configura IP local, protocolo ISAPI y qué áreas comunales abre este lector."
+        title={editingId ? 'Editar lector de acceso' : 'Nuevo lector de acceso'}
+        subtitle="Configura la dirección IP local y qué áreas comunales abre este lector."
         onClose={() => setDrawerOpen(false)}
         width={480}
       >
