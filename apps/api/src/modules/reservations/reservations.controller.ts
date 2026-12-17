@@ -18,6 +18,7 @@ import {
   CancelReservationDto,
   CreateAdminBlockDto,
   CreateReservationDto,
+  RejectReservationDto,
   UpdateReservationDto,
   parseIdQuery,
   parseIsoQuery,
@@ -105,6 +106,30 @@ export class ReservationsController {
     @Param('id', ParseIdPipe) id: string,
     @Body() body: CancelReservationDto,
   ) {
-    return this.reservationsService.cancel(requireTenant(ctx), id, body.reason);
+    return this.reservationsService.cancel(requireTenant(ctx), id, body.reason, new Date(), {
+      waiveFee: body.waiveFee,
+      waiveReason: body.waiveReason,
+    });
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Post(':id/approve')
+  @HttpCode(200)
+  approve(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+  ) {
+    return this.reservationsService.approve(requireTenant(ctx), id);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Post(':id/reject')
+  @HttpCode(200)
+  reject(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+    @Body() body: RejectReservationDto,
+  ) {
+    return this.reservationsService.reject(requireTenant(ctx), id, body.reason);
   }
 }

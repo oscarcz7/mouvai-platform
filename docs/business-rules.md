@@ -87,9 +87,17 @@ El pago es previo y obligatorio: la reserva nace en `PENDING_PAYMENT`. No es ree
 - Al aprobar: `LedgerEntry PAYMENT`, comprobante de recaudación, `CONFIRMED`, credenciales (Fase 2).
 
 ## Ocupaciones y permisos
-- Arrendatario fijo vigente ⇒ propietario `OWNER_LANDLORD` sin uso de áreas (Manual §10).
+- Arrendatario fijo vigente ⇒ propietario `OWNER_LANDLORD` sin uso de áreas (Manual §10), parametrizable por edificio mediante `tenant_settings.demote_owner_with_long_term_tenant` (por defecto `true`).
 - Huésped Airbnb: ocupación con `validTo` = check-out. El anfitrión debe registrarlo antes de entregar llaves (Manual §6).
 - Al vencer una ocupación, se revocan sus credenciales y reservas futuras.
+
+## Políticas parametrizables por área (Spec 006b)
+Cada área puede definir `amenities.reservation_policy` (heredando de `tenant_settings.default_reservation_policy` y de los campos generales del edificio), resuelta de forma única por `resolveAmenityPolicy` en `packages/rules`:
+- **Tiempos y horarios:** duración mínima (`DURATION_BELOW_MINIMUM`), incrementos (`INVALID_DURATION_STEP`), turnos fijos (`INVALID_TIME_SLOT`), buffer de rotación entre reservas, horarios partidos, cruce de medianoche opcional, feriados (`tenant_holidays`), anticipación mínima por área y horizonte máximo (`ADVANCE_HORIZON_EXCEEDED`).
+- **Límites de uso:** alcance por unidad o por persona (`scope`), reglas de frecuencia combinables, tope de horas/día (`DAILY_HOURS_LIMIT_REACHED`), tope de reservas futuras activas (`MAX_ACTIVE_RESERVATIONS_REACHED`), pools compartidos entre áreas (`quotaPoolKey`), exención de mora por área y exclusión mutua entre áreas divisibles (`mutually_exclusive_amenity_ids`).
+- **Tarifas y aprobación:** modelos `FREE`, `FLAT`, `HOURLY`, `PER_SLOT`, `PER_ATTENDEE` (`RENTAL_FEE`), garantía y cupo de invitados por área, y modo de confirmación `PREPAID` (`PENDING_PAYMENT`), `POSTPAID_LEDGER` (`CONFIRMED`) o `APPROVAL_REQUIRED` (`PENDING_APPROVAL`).
+- **Cancelación y modificación:** ventana y cargo fijo por cancelación tardía (`CANCELLATION_FEE`, condonable por `ADMIN`/`SUPERADMIN` con motivo y auditoría); modificación controlada por ventana sobre la hora original (`MODIFICATION_TOO_LATE`), tope de cambios (`MODIFICATION_LIMIT_REACHED`, `change_count`) y política de crédito o no devolución al bajar el monto.
+- **Addendum automático:** `GET /catalog/policy-summary` genera la tabla del manual a partir de `resolveAmenityPolicy`.
 
 ## Áreas de NOAH (resumen)
 

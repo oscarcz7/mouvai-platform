@@ -16,6 +16,7 @@ export const STATUS_MAP: Record<string, StatusMeta> = {
   CONFIRMED: { label: 'Confirmada', tone: 'success' },
   APPROVED: { label: 'Aprobado', tone: 'success' },
   REJECTED: { label: 'Rechazado', tone: 'danger' },
+  PENDING_APPROVAL: { label: 'Pendiente aprobación', tone: 'warning' },
   PENDING_PAYMENT: { label: 'Pendiente de pago', tone: 'warning' },
   IN_REVIEW: { label: 'En revisión', tone: 'info' },
   CANCELLED: { label: 'Cancelada', tone: 'danger' },

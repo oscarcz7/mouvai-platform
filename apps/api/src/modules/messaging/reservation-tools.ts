@@ -41,9 +41,22 @@ export interface PendingCancel {
   createdAt: number;
 }
 
+export interface PendingModify {
+  reservationId: string;
+  amenityIds: string[];
+  amenityName: string;
+  startsAt: string;
+  endsAt: string;
+  declaredAttendees: number;
+  label: string;
+  proposedInTurn: string;
+  createdAt: number;
+}
+
 export class PendingBookingStore {
   private readonly items = new Map<string, PendingBooking>();
   private readonly cancels = new Map<string, PendingCancel>();
+  private readonly modifies = new Map<string, PendingModify>();
 
   private key(tenantId: string, waId: string): string {
     return `${tenantId}:${waId}`;
@@ -84,6 +97,24 @@ export class PendingBookingStore {
   clearCancel(tenantId: string, waId: string): void {
     this.cancels.delete(this.key(tenantId, waId));
   }
+
+  setModify(tenantId: string, waId: string, modify: PendingModify): void {
+    this.modifies.set(this.key(tenantId, waId), modify);
+  }
+
+  getModify(tenantId: string, waId: string, now = Date.now()): PendingModify | undefined {
+    const item = this.modifies.get(this.key(tenantId, waId));
+    if (!item) return undefined;
+    if (now - item.createdAt > PENDING_TTL_MS) {
+      this.modifies.delete(this.key(tenantId, waId));
+      return undefined;
+    }
+    return item;
+  }
+
+  clearModify(tenantId: string, waId: string): void {
+    this.modifies.delete(this.key(tenantId, waId));
+  }
 }
 
 interface ReservationToolDeps {
@@ -110,6 +141,24 @@ export const RESERVATION_TOOL_DEFINITIONS: ToolDefinition[] = [
       type: 'object',
       properties: { reservation_ref: { type: 'string', description: 'Referencia interna de la reserva.' } },
       required: ['reservation_ref'],
+    },
+  },
+  {
+    name: 'propose_modification',
+    description:
+      'Prepara la modificación de fecha, horario o asistentes de una reserva existente para que el residente confirme. No modifica nada todavía. Usa la ref de list_my_reservations.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        reservation_ref: { type: 'string', description: 'Referencia interna de la reserva.' },
+        date: { type: 'string', description: 'Nueva fecha YYYY-MM-DD.' },
+        start_time: { type: 'string', description: 'Nueva hora de inicio HH:MM (24 h).' },
+        duration_minutes: { type: 'integer', description: 'Nueva duración en minutos.' },
+        amenity_code: { type: 'string', description: 'Opcional: nuevo código de área si cambia.' },
+        amenity_codes: { type: 'array', items: { type: 'string' }, description: 'Opcional: lista de códigos si cambia a combo.' },
+        declared_attendees: { type: 'integer', description: 'Opcional: número de asistentes.' },
+      },
+      required: ['reservation_ref', 'date', 'start_time', 'duration_minutes'],
     },
   },
   {
@@ -397,6 +446,15 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       }
       deps.pending.clear(resident.tenantId, resident.waId);
 
+      if (created.status === 'PENDING_APPROVAL') {
+        return (
+          `Solicitud enviada para aprobación de administración: ${pending.amenityName}, ` +
+          `${formatWhen(pending.startsAt, pending.endsAt, timeZone)}.` +
+          (pending.totalCents > 0 ? ` Monto estimado: ${usd(pending.totalCents)}.` : '') +
+          ' Te avisaremos apenas sea aprobada.'
+        );
+      }
+
       if (created.status !== 'CONFIRMED') {
         // Pending payment (ADR-0008 off): tell the resident what to pay, where, and by when.
         const tenant = await deps.prisma.tenant.findUnique({
@@ -443,8 +501,97 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const rows = await listUpcoming();
       if (rows.length === 0) return 'No tiene reservas próximas.';
       return rows
-        .map((r) => `- ${r.amenityName}, ${formatWhen(r.startsAt.toISOString(), r.endsAt.toISOString(), timeZone)} (${r.status === 'CONFIRMED' ? 'confirmada' : 'pendiente de pago'}) ref=${r.id}`)
+        .map((r) => {
+          const st =
+            r.status === 'CONFIRMED'
+              ? 'confirmada'
+              : r.status === 'PENDING_APPROVAL'
+                ? 'pendiente de aprobación'
+                : 'pendiente de pago';
+          return `- ${r.amenityName}, ${formatWhen(r.startsAt.toISOString(), r.endsAt.toISOString(), timeZone)} (${st}) ref=${r.id}`;
+        })
         .join('\n');
+    }
+
+    if (name === 'propose_modification') {
+      const ref = refOf(input);
+      if (!ref) return 'Falta la referencia de la reserva.';
+      const row = await findOwnReservation(ref);
+      if (!row) return 'No encontré esa reserva entre las del residente.';
+      if (row.startsAt.getTime() <= now().getTime()) return 'Esa reserva ya ocurrió y no se puede modificar.';
+
+      const raw = (input ?? {}) as Record<string, unknown>;
+      const date = typeof raw['date'] === 'string' ? raw['date'].trim() : '';
+      const startTime = typeof raw['start_time'] === 'string' ? raw['start_time'].trim() : '';
+      const dur = Number(raw['duration_minutes']);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+        return 'La nueva fecha debe ser YYYY-MM-DD y la hora HH:MM.';
+      }
+      if (!Number.isInteger(dur) || dur <= 0 || dur > MAX_SLOT_MINUTES) {
+        return 'La duración debe ser un número entero de minutos mayor a 0.';
+      }
+      const start = zonedLocalToUtc(date, startTime, timeZone);
+      if (Number.isNaN(start.getTime()) || start.getTime() <= now().getTime()) {
+        return 'Ese nuevo horario ya pasó o no es válido.';
+      }
+      const end = new Date(start.getTime() + dur * 60_000);
+
+      let amenityIds = row.amenityIds ?? [];
+      let amenityName = row.amenityName;
+      const requestedCodes: string[] = [];
+      if (Array.isArray(raw['amenity_codes'])) {
+        for (const c of raw['amenity_codes']) {
+          if (typeof c === 'string' && c.trim()) requestedCodes.push(c.trim().toUpperCase());
+        }
+      }
+      if (typeof raw['amenity_code'] === 'string' && raw['amenity_code'].trim()) {
+        requestedCodes.push(raw['amenity_code'].trim().toUpperCase());
+      }
+      if (requestedCodes.length > 0) {
+        const { found, missing } = await findAmenities(Array.from(new Set(requestedCodes)));
+        if (missing.length > 0) return `No existe el área ${missing.join(', ')}.`;
+        amenityIds = found.map((a) => a.id);
+        amenityName = found.map((a) => a.name).join(' + ');
+      }
+      if (amenityIds.length === 0) {
+        return 'No pude identificar las áreas de la reserva original.';
+      }
+      const attendees =
+        raw['declared_attendees'] !== undefined && raw['declared_attendees'] !== null
+          ? Number(raw['declared_attendees'])
+          : (row.declaredAttendees ?? 1);
+      if (!Number.isInteger(attendees) || attendees < 1) {
+        return 'El número de asistentes debe ser al menos 1.';
+      }
+
+      const sim = await deps.reservations.simulate(
+        ctx,
+        {
+          unitId: resident.unitId,
+          personId: resident.personId,
+          amenityIds,
+          startsAt: start.toISOString(),
+          endsAt: end.toISOString(),
+          declaredAttendees: attendees,
+          excludeReservationId: row.id,
+        },
+        now(),
+      );
+      if (!sim.ok) return sim.message;
+
+      const label = `${amenityName}, ${formatWhen(start.toISOString(), end.toISOString(), timeZone)}`;
+      deps.pending.setModify(resident.tenantId, resident.waId, {
+        reservationId: row.id,
+        amenityIds,
+        amenityName,
+        startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        declaredAttendees: attendees,
+        label,
+        proposedInTurn: turnId,
+        createdAt: Date.now(),
+      });
+      return `Propuesta de modificar reserva a: ${label}.${costLine(sim.totalCents)} Pide al residente que confirme para aplicar el cambio. Todavía no está modificada.`;
     }
 
     if (name === 'propose_cancellation') {
@@ -529,18 +676,20 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         where: {
           tenantId: resident.tenantId,
           personId: resident.personId,
-          status: { in: ['CONFIRMED', 'PENDING_PAYMENT'] },
+          status: { in: ['CONFIRMED', 'PENDING_PAYMENT', 'PENDING_APPROVAL'] },
           endsAt: { gt: now() },
         },
         orderBy: { startsAt: 'asc' },
         take: 10,
-        include: { amenities: { include: { amenity: { select: { name: true } } } } },
+        include: { amenities: { include: { amenity: { select: { id: true, name: true } } } } },
       });
       return rows.map((r) => ({
         id: r.id,
         status: r.status,
         startsAt: r.startsAt,
         endsAt: r.endsAt,
+        declaredAttendees: r.declaredAttendees ?? 1,
+        amenityIds: r.amenities.map((a) => a.amenityId ?? a.amenity?.id).filter((x): x is string => Boolean(x)),
         amenityName: r.amenities.map((a) => a.amenity.name).join(' + ') || 'Área',
       }));
     });
@@ -554,7 +703,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     return deps.prisma.withTenant(ctx, async (tx) => {
       const row = await tx.reservation.findFirst({
         where: { id, tenantId: resident.tenantId, personId: resident.personId },
-        include: { amenities: { include: { amenity: { select: { name: true } } } } },
+        include: { amenities: { include: { amenity: { select: { id: true, name: true } } } } },
       });
       if (!row) return null;
       return {
@@ -562,6 +711,8 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         status: row.status,
         startsAt: row.startsAt,
         endsAt: row.endsAt,
+        declaredAttendees: row.declaredAttendees ?? 1,
+        amenityIds: row.amenities.map((a) => a.amenityId ?? a.amenity?.id).filter((x): x is string => Boolean(x)),
         amenityName: row.amenities.map((a) => a.amenity.name).join(' + ') || 'Área',
       };
     });
@@ -595,6 +746,30 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     }
   }
 
+  async function confirmModify(): Promise<string> {
+    const pending = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
+    if (!pending) return 'No hay una modificación pendiente.';
+    deps.pending.clearModify(resident.tenantId, resident.waId);
+    try {
+      await deps.reservations.update(
+        ctx,
+        pending.reservationId,
+        {
+          amenityIds: pending.amenityIds,
+          startsAt: pending.startsAt,
+          endsAt: pending.endsAt,
+          declaredAttendees: pending.declaredAttendees,
+        },
+        now(),
+      );
+      return `¡Listo! Tu reserva fue modificada a: ${pending.label}.`;
+    } catch (err) {
+      if (err instanceof DomainError) return `No se pudo modificar la reserva: ${err.message}`;
+      console.warn(JSON.stringify({ event: 'wa.modify_failed', reason: err instanceof Error ? err.name : 'unknown' }));
+      return 'Tuvimos un problema al modificar la reserva. Intenta de nuevo en unos minutos.';
+    }
+  }
+
   async function preempt(text: string): Promise<string | null> {
     const decision = classifyAnswer(text);
     const pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
@@ -619,6 +794,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (decision === 'no') {
         deps.pending.clearCancel(resident.tenantId, resident.waId);
         return 'Listo, la reserva sigue activa.';
+      }
+    }
+    const modify = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
+    if (modify && modify.proposedInTurn !== turnId) {
+      if (decision === 'yes') return confirmModify();
+      if (decision === 'no') {
+        deps.pending.clearModify(resident.tenantId, resident.waId);
+        return 'Listo, mantuve tu reserva sin cambios.';
       }
     }
     return null;

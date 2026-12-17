@@ -5,7 +5,8 @@ export interface TimeWindow {
   close: string;
 }
 
-export type AmenitySchedule = Record<string, TimeWindow> | null;
+export type AmenityDaySchedule = TimeWindow | TimeWindow[];
+export type AmenitySchedule = Record<string, AmenityDaySchedule> | null;
 
 export interface AmenityFrequency {
   period: 'DAY' | 'WEEK' | 'MONTH';
@@ -23,20 +24,26 @@ export function validateSchedule(schedule: AmenitySchedule | undefined): void {
   if (schedule === null || schedule === undefined) {
     return;
   }
-  for (const [day, window] of Object.entries(schedule)) {
-    if (!TIME_RE.test(window.open) || !TIME_RE.test(window.close)) {
-      throw new DomainError(
-        'INVALID_SCHEDULE',
-        `Horario inválido para ${day}: usa formato HH:MM.`,
-        422,
-      );
+  for (const [day, raw] of Object.entries(schedule)) {
+    const windows = Array.isArray(raw) ? raw : [raw];
+    if (windows.length === 0) {
+      throw new DomainError('INVALID_SCHEDULE', `Horario vacío para ${day}.`, 422);
     }
-    if (parseMinutes(window.close) <= parseMinutes(window.open)) {
-      throw new DomainError(
-        'INVALID_SCHEDULE',
-        `El horario de cierre (${window.close}) debe ser posterior al de apertura (${window.open}).`,
-        422,
-      );
+    for (const window of windows) {
+      if (!TIME_RE.test(window.open) || !TIME_RE.test(window.close)) {
+        throw new DomainError(
+          'INVALID_SCHEDULE',
+          `Horario inválido para ${day}: usa formato HH:MM.`,
+          422,
+        );
+      }
+      if (parseMinutes(window.close) <= parseMinutes(window.open)) {
+        throw new DomainError(
+          'INVALID_SCHEDULE',
+          `El horario de cierre (${window.close}) debe ser posterior al de apertura (${window.open}).`,
+          422,
+        );
+      }
     }
   }
 }

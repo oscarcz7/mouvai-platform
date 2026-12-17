@@ -3,14 +3,19 @@ import {
   DomainError,
   generateUuidV7,
   REJECTION_MESSAGES_ES,
+  type AmenityReservationPolicy,
   type TenantContext,
 } from '@noah/domain';
 import {
+  evaluateCancellation,
+  evaluateModification,
   evaluateReservation,
   getLocalDateParts,
+  resolveAmenityPolicy,
   type EvaluationInput,
   type RuleAmenity,
-  type RuleAmenityScheduleWindow,
+  type RuleAmenityDaySchedule,
+  type RuleTenantSettings,
 } from '@noah/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
@@ -21,8 +26,10 @@ import { releaseOccupancyInTx } from './occupancy-release.js';
 import {
   chargeCents,
   ensureCleaningCharge,
+  postCancellationFeeCharge,
   reverseUnpaidCleaningCharge,
   syncExtraGuestCharge,
+  syncRentalFeeCharge,
 } from '../billing/reservation-ledger.js';
 
 export interface CreateReservationInput {
@@ -79,37 +86,50 @@ export class ReservationsService {
     input: CreateReservationInput,
     now: Date,
   ): Promise<EvaluationInput> {
-    const [tenant, settings, unit, amenities, accessRules, combos, existing, ledgerEntries, depositAccount] =
-      await Promise.all([
-        tx.tenant.findUnique({ where: { id: ctx.tenantId } }),
-        tx.tenantSettings.findUnique({ where: { tenantId: ctx.tenantId } }),
-        tx.unit.findFirst({
-          where: { id: input.unitId, tenantId: ctx.tenantId, isActive: true },
-          include: { unitType: true, occupancies: true },
-        }),
-        tx.amenity.findMany({
-          where: { tenantId: ctx.tenantId, id: { in: input.amenityIds } },
-        }),
-        tx.amenityAccessRule.findMany({
-          where: { tenantId: ctx.tenantId, amenityId: { in: input.amenityIds } },
-        }),
-        tx.cleaningCombo.findMany({ where: { tenantId: ctx.tenantId } }),
-        tx.reservation.findMany({
-          where: {
-            tenantId: ctx.tenantId,
-            ...(input.excludeReservationId ? { id: { not: input.excludeReservationId } } : {}),
-            status: { in: ['PENDING_PAYMENT', 'IN_REVIEW', 'CONFIRMED', 'COMPLETED', 'ADMIN_BLOCK'] },
+    const [
+      tenant,
+      settings,
+      unit,
+      allTenantAmenities,
+      accessRules,
+      combos,
+      holidays,
+      existing,
+      ledgerEntries,
+      depositAccount,
+    ] = await Promise.all([
+      tx.tenant.findUnique({ where: { id: ctx.tenantId } }),
+      tx.tenantSettings.findUnique({ where: { tenantId: ctx.tenantId } }),
+      tx.unit.findFirst({
+        where: { id: input.unitId, tenantId: ctx.tenantId, isActive: true },
+        include: { unitType: true, occupancies: true },
+      }),
+      tx.amenity.findMany({
+        where: { tenantId: ctx.tenantId },
+      }),
+      tx.amenityAccessRule.findMany({
+        where: { tenantId: ctx.tenantId, amenityId: { in: input.amenityIds } },
+      }),
+      tx.cleaningCombo.findMany({ where: { tenantId: ctx.tenantId } }),
+      tx.tenantHoliday.findMany({ where: { tenantId: ctx.tenantId } }),
+      tx.reservation.findMany({
+        where: {
+          tenantId: ctx.tenantId,
+          ...(input.excludeReservationId ? { id: { not: input.excludeReservationId } } : {}),
+          status: {
+            in: ['PENDING_APPROVAL', 'PENDING_PAYMENT', 'IN_REVIEW', 'CONFIRMED', 'COMPLETED', 'ADMIN_BLOCK'],
           },
-          include: { amenities: { select: { amenityId: true } } },
-        }),
-        tx.ledgerEntry.findMany({
-          where: { tenantId: ctx.tenantId, unitId: input.unitId },
-          select: { type: true, amountCents: true, dueDate: true },
-        }),
-        tx.depositAccount.findUnique({
-          where: { tenantId_unitId: { tenantId: ctx.tenantId, unitId: input.unitId } },
-        }),
-      ]);
+        },
+        include: { amenities: { select: { amenityId: true } } },
+      }),
+      tx.ledgerEntry.findMany({
+        where: { tenantId: ctx.tenantId, unitId: input.unitId },
+        select: { type: true, amountCents: true, dueDate: true },
+      }),
+      tx.depositAccount.findUnique({
+        where: { tenantId_unitId: { tenantId: ctx.tenantId, unitId: input.unitId } },
+      }),
+    ]);
 
     if (!tenant || !settings) {
       throw new DomainError(
@@ -121,6 +141,8 @@ export class ReservationsService {
     if (!unit) {
       throw new DomainError('UNIT_NOT_FOUND', 'Unidad no encontrada o inactiva.', 404);
     }
+    const requestedSet = new Set(input.amenityIds);
+    const amenities = allTenantAmenities.filter((a) => requestedSet.has(a.id));
     if (amenities.length !== input.amenityIds.length) {
       throw new DomainError('AMENITY_NOT_FOUND', 'Una o más áreas solicitadas no existen.', 404);
     }
@@ -131,13 +153,15 @@ export class ReservationsService {
       name: a.name,
       capacity: a.capacity,
       maxDurationMinutes: a.maxDurationMinutes,
-      schedule: (a.schedule as Record<string, RuleAmenityScheduleWindow> | null) ?? null,
+      schedule: (a.schedule as Record<string, RuleAmenityDaySchedule> | null) ?? null,
       frequency: (a.frequency as { period: 'DAY' | 'WEEK' | 'MONTH'; max: number } | null) ?? null,
       mode: a.mode,
       advancePolicy: a.advancePolicy,
       appliesGuestQuota: a.appliesGuestQuota,
       requiresDeposit: a.requiresDeposit,
       cleaningFeeCents: a.cleaningFeeCents,
+      reservationPolicy: (a.reservationPolicy as AmenityReservationPolicy | null) ?? null,
+      mutuallyExclusiveAmenityIds: a.mutuallyExclusiveAmenityIds ?? [],
     }));
 
     // R04 arrears (reservation-tagged entries are netted per reservation) and R05 deposit
@@ -154,6 +178,10 @@ export class ReservationsService {
         shortNoticeAdvanceMinutes: settings.shortNoticeAdvanceMinutes,
         frequencyWeekStart: settings.frequencyWeekStart,
         confirmWithCleaningCharge: settings.confirmWithCleaningCharge,
+        cancellationPolicy: (settings.cancellationPolicy as RuleTenantSettings['cancellationPolicy']) ?? null,
+        defaultReservationPolicy:
+          (settings.defaultReservationPolicy as AmenityReservationPolicy | null) ?? null,
+        demoteOwnerWithLongTermTenant: settings.demoteOwnerWithLongTermTenant,
       },
       person: { id: input.personId },
       unit: {
@@ -171,12 +199,27 @@ export class ReservationsService {
         })),
       },
       amenities: mappedAmenities,
+      allTenantAmenities: allTenantAmenities.map((a) => ({
+        id: a.id,
+        reservationPolicy: (a.reservationPolicy as AmenityReservationPolicy | null) ?? null,
+      })),
       accessRules: accessRules.map((r) => ({
         amenityId: r.amenityId,
         occupancyRole: r.occupancyRole,
         allowed: r.allowed,
       })),
-      combos: combos.map((c) => ({ id: c.id, amenityIds: c.amenityIds, feeCents: c.feeCents })),
+      combos: combos.map((c) => ({
+        id: c.id,
+        amenityIds: c.amenityIds,
+        feeCents: c.feeCents,
+        capacityOverride: c.capacityOverride,
+      })),
+      holidays: holidays.map((h) => ({
+        date: h.date,
+        name: h.name,
+        closed: h.closed,
+        customHours: (h.customHours as RuleAmenityDaySchedule | null) ?? null,
+      })),
       request: {
         startsAt: new Date(input.startsAt),
         endsAt: new Date(input.endsAt),
@@ -185,6 +228,7 @@ export class ReservationsService {
       existing: existing.map((e) => ({
         id: e.id,
         unitId: e.unitId ?? '',
+        personId: e.personId,
         amenityIds: e.amenities.map((a) => a.amenityId),
         startsAt: e.startsAt,
         endsAt: e.endsAt,
@@ -341,6 +385,13 @@ export class ReservationsService {
           cleaningCents: chargeCents(result.charges, 'CLEANING'),
           now,
         });
+        await syncRentalFeeCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: input.unitId,
+          reservationId: created.id,
+          targetCents: chargeCents(result.charges, 'RENTAL_FEE'),
+          now,
+        });
       }
 
       if (created.status === 'CONFIRMED' && this.accessService) {
@@ -428,7 +479,13 @@ export class ReservationsService {
     });
   }
 
-  async cancel(ctx: TenantContext, reservationId: string, reason: string, now: Date = new Date()) {
+  async cancel(
+    ctx: TenantContext,
+    reservationId: string,
+    reason: string,
+    now: Date = new Date(),
+    options?: { waiveFee?: boolean; waiveReason?: string },
+  ) {
     if (!reason.trim()) {
       throw new DomainError('CANCELLATION_REASON_REQUIRED', 'Debes indicar un motivo de cancelación.', 422);
     }
@@ -436,11 +493,12 @@ export class ReservationsService {
     return this.prisma.withTenant(ctx, async (tx) => {
       const existing = await tx.reservation.findFirst({
         where: { id: reservationId, tenantId: ctx.tenantId },
+        include: { amenities: { include: { amenity: true } } },
       });
       if (!existing) {
         throw new DomainError('RESERVATION_NOT_FOUND', 'Reserva no encontrada.', 404);
       }
-      const CANCELLABLE = ['PENDING_PAYMENT', 'IN_REVIEW', 'CONFIRMED', 'ADMIN_BLOCK'] as const;
+      const CANCELLABLE = ['PENDING_APPROVAL', 'PENDING_PAYMENT', 'IN_REVIEW', 'CONFIRMED', 'ADMIN_BLOCK'] as const;
       if (!(CANCELLABLE as readonly string[]).includes(existing.status)) {
         throw new DomainError(
           'RESERVATION_NOT_CANCELLABLE',
@@ -452,36 +510,88 @@ export class ReservationsService {
         throw new DomainError('RESERVATION_ALREADY_PAST', 'No se puede cancelar una reserva que ya ocurrió.', 422);
       }
 
-      // Cancellation policy (minHoursBefore). Residents (WhatsApp/AI) must respect it;
-      // ADMIN/SUPERADMIN may override it — the mandatory reason + audit flag record the exception.
+      const actorIsAdmin =
+        ctx.actorType === 'STAFF' && (ctx.role === 'ADMIN' || ctx.role === 'SUPERADMIN');
+
+      // Spec 006b: Per-area cancellation policy resolved via packages/rules
       let outsidePolicy = false;
       let cleaningFeeHandling = 'NON_REFUNDABLE';
+      let lateFeeCents = 0;
+      let feeWaived = false;
+      const waiveReason = options?.waiveReason?.trim();
+
       if (existing.status !== 'ADMIN_BLOCK') {
         const settings = await tx.tenantSettings.findUnique({
           where: { tenantId: ctx.tenantId },
-          select: { cancellationPolicy: true },
         });
-        const policy = settings?.cancellationPolicy as
-          | { minHoursBefore?: unknown; cleaningFeeHandling?: unknown }
-          | null
-          | undefined;
-        if (typeof policy?.cleaningFeeHandling === 'string') {
-          cleaningFeeHandling = policy.cleaningFeeHandling;
+        const ruleSettings: RuleTenantSettings = {
+          depositRequiredCents: settings?.depositRequiredCents ?? 0,
+          arrearsToleranceMonths: settings?.arrearsToleranceMonths ?? 0,
+          extraGuestDeclaredCents: settings?.extraGuestDeclaredCents ?? 0,
+          generalAdvanceHours: settings?.generalAdvanceHours ?? 24,
+          shortNoticeAdvanceMinutes: settings?.shortNoticeAdvanceMinutes ?? 60,
+          frequencyWeekStart: settings?.frequencyWeekStart ?? 'MONDAY',
+          confirmWithCleaningCharge: settings?.confirmWithCleaningCharge ?? false,
+          cancellationPolicy:
+            (settings?.cancellationPolicy as RuleTenantSettings['cancellationPolicy']) ?? null,
+          defaultReservationPolicy:
+            (settings?.defaultReservationPolicy as AmenityReservationPolicy | null) ?? null,
+          demoteOwnerWithLongTermTenant: settings?.demoteOwnerWithLongTermTenant ?? true,
+        };
+        const resolvedPolicies = existing.amenities.map((ra) =>
+          resolveAmenityPolicy(ruleSettings, {
+            id: ra.amenity.id,
+            code: ra.amenity.code,
+            name: ra.amenity.name,
+            capacity: ra.amenity.capacity,
+            maxDurationMinutes: ra.amenity.maxDurationMinutes,
+            schedule: (ra.amenity.schedule as Record<string, RuleAmenityDaySchedule> | null) ?? null,
+            frequency:
+              (ra.amenity.frequency as { period: 'DAY' | 'WEEK' | 'MONTH'; max: number } | null) ??
+              null,
+            mode: ra.amenity.mode,
+            advancePolicy: ra.amenity.advancePolicy,
+            appliesGuestQuota: ra.amenity.appliesGuestQuota,
+            requiresDeposit: ra.amenity.requiresDeposit,
+            cleaningFeeCents: ra.amenity.cleaningFeeCents,
+            reservationPolicy:
+              (ra.amenity.reservationPolicy as AmenityReservationPolicy | null) ?? null,
+          }),
+        );
+        const evalCancel = evaluateCancellation({
+          now,
+          reservationStartsAt: existing.startsAt,
+          policies: resolvedPolicies,
+          actorIsAdmin,
+        });
+        cleaningFeeHandling = evalCancel.refundPolicy;
+        outsidePolicy = evalCancel.outsidePolicy;
+        if (!evalCancel.ok) {
+          throw new DomainError(
+            'CANCELLATION_TOO_LATE',
+            `Las reservas solo pueden cancelarse con al menos ${evalCancel.minHoursBefore} horas de anticipación.`,
+            422,
+            { minHoursBefore: evalCancel.minHoursBefore },
+          );
         }
-        const minHours = typeof policy?.minHoursBefore === 'number' ? policy.minHoursBefore : 0;
-        const hoursLeft = (existing.startsAt.getTime() - now.getTime()) / 3_600_000;
-        if (minHours > 0 && hoursLeft < minHours) {
-          const staffOverride =
-            ctx.actorType === 'STAFF' && (ctx.role === 'ADMIN' || ctx.role === 'SUPERADMIN');
-          if (!staffOverride) {
+        lateFeeCents = evalCancel.lateFeeCents;
+        if (lateFeeCents > 0 && options?.waiveFee) {
+          if (!actorIsAdmin) {
             throw new DomainError(
-              'CANCELLATION_TOO_LATE',
-              `Las reservas solo pueden cancelarse con al menos ${minHours} horas de anticipación.`,
-              422,
-              { minHoursBefore: minHours },
+              'FORBIDDEN_WAIVE_FEE',
+              'Solo un Administrador o SuperAdmin puede condonar el cargo por cancelación tardía.',
+              403,
             );
           }
-          outsidePolicy = true;
+          if (!waiveReason) {
+            throw new DomainError(
+              'WAIVE_REASON_REQUIRED',
+              'Debes indicar un motivo obligatorio para condonar el cargo por cancelación tardía.',
+              422,
+            );
+          }
+          feeWaived = true;
+          lateFeeCents = 0;
         }
       }
 
@@ -503,7 +613,6 @@ export class ReservationsService {
           targetCents: 0,
           now,
         });
-        // Cleaning stays (non-refundable) once paid; an unpaid cleaning charge is reversed (ADR-0008).
         await reverseUnpaidCleaningCharge(tx, {
           tenantId: ctx.tenantId,
           unitId: existing.unitId,
@@ -511,6 +620,23 @@ export class ReservationsService {
           now,
           cleaningFeeHandling,
         });
+        await syncRentalFeeCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId,
+          targetCents: 0,
+          allowDecrease: cleaningFeeHandling !== 'NON_REFUNDABLE',
+          now,
+        });
+        if (lateFeeCents > 0) {
+          await postCancellationFeeCharge(tx, {
+            tenantId: ctx.tenantId,
+            unitId: existing.unitId,
+            reservationId,
+            feeCents: lateFeeCents,
+            now,
+          });
+        }
       }
 
       await tx.auditLog.create({
@@ -524,7 +650,13 @@ export class ReservationsService {
           entityId: reservationId,
           channel: ctx.channel,
           before: { status: existing.status },
-          after: { status: 'CANCELLED', reason: reason.trim(), ...(outsidePolicy ? { outsidePolicy: true } : {}) },
+          after: {
+            status: 'CANCELLED',
+            reason: reason.trim(),
+            ...(outsidePolicy ? { outsidePolicy: true } : {}),
+            ...(lateFeeCents > 0 ? { lateFeeCents } : {}),
+            ...(feeWaived ? { lateFeeWaived: true, waiveReason } : {}),
+          },
         },
       });
 
@@ -532,6 +664,112 @@ export class ReservationsService {
         await this.accessService.revokeCredentialsForReservationInTx(tx, ctx, reservationId, now);
       }
 
+      return updated;
+    });
+  }
+
+  async approve(ctx: TenantContext, reservationId: string, now: Date = new Date()) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.reservation.findFirst({
+        where: { id: reservationId, tenantId: ctx.tenantId },
+      });
+      if (!existing) {
+        throw new DomainError('RESERVATION_NOT_FOUND', 'Reserva no encontrada.', 404);
+      }
+      if (existing.status !== 'PENDING_APPROVAL') {
+        throw new DomainError(
+          'RESERVATION_NOT_PENDING_APPROVAL',
+          'Solo se pueden aprobar reservas en estado pendiente de aprobación.',
+          422,
+        );
+      }
+      const updated = await tx.reservation.update({
+        where: { id: reservationId },
+        data: { status: 'CONFIRMED', holdExpiresAt: null },
+        include: { amenities: true, attendees: true },
+      });
+      if (existing.unitId) {
+        await ensureCleaningCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId: existing.id,
+          cleaningCents: chargeCents(existing.charges, 'CLEANING'),
+          now,
+        });
+        await syncRentalFeeCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId: existing.id,
+          targetCents: chargeCents(existing.charges, 'RENTAL_FEE'),
+          now,
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'RESERVATION_APPROVED',
+          entity: 'Reservation',
+          entityId: reservationId,
+          channel: ctx.channel,
+          before: { status: existing.status },
+          after: { status: 'CONFIRMED' },
+        },
+      });
+      if (this.accessService) {
+        await this.accessService.issueCredentialForReservationInTx(tx, ctx, reservationId, now);
+      }
+      return updated;
+    });
+  }
+
+  async reject(ctx: TenantContext, reservationId: string, reason: string, now: Date = new Date()) {
+    if (!reason.trim()) {
+      throw new DomainError('REJECTION_REASON_REQUIRED', 'Debes indicar un motivo de rechazo.', 422);
+    }
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.reservation.findFirst({
+        where: { id: reservationId, tenantId: ctx.tenantId },
+      });
+      if (!existing) {
+        throw new DomainError('RESERVATION_NOT_FOUND', 'Reserva no encontrada.', 404);
+      }
+      if (existing.status !== 'PENDING_APPROVAL') {
+        throw new DomainError(
+          'RESERVATION_NOT_PENDING_APPROVAL',
+          'Solo se pueden rechazar reservas en estado pendiente de aprobación.',
+          422,
+        );
+      }
+      const updated = await tx.reservation.update({
+        where: { id: reservationId },
+        data: { status: 'CANCELLED', cancellationReason: reason.trim() },
+      });
+      if (existing.unitId) {
+        await syncExtraGuestCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId,
+          targetCents: 0,
+          now,
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'RESERVATION_REJECTED',
+          entity: 'Reservation',
+          entityId: reservationId,
+          channel: ctx.channel,
+          before: { status: existing.status },
+          after: { status: 'CANCELLED', reason: reason.trim() },
+        },
+      });
       return updated;
     });
   }
@@ -545,15 +783,15 @@ export class ReservationsService {
     return this.prisma.withTenant(ctx, async (tx) => {
       const existing = await tx.reservation.findFirst({
         where: { id: reservationId, tenantId: ctx.tenantId },
-        include: { amenities: true },
+        include: { amenities: { include: { amenity: true } } },
       });
       if (!existing) {
         throw new DomainError('RESERVATION_NOT_FOUND', 'Reserva no encontrada.', 404);
       }
-      if (!['CONFIRMED', 'PENDING_PAYMENT', 'IN_REVIEW'].includes(existing.status)) {
+      if (!['CONFIRMED', 'PENDING_PAYMENT', 'PENDING_APPROVAL', 'IN_REVIEW'].includes(existing.status)) {
         throw new DomainError(
           'RESERVATION_NOT_EDITABLE',
-          'Solo se pueden editar reservas confirmadas o pendientes de pago.',
+          'Solo se pueden editar reservas confirmadas, pendientes de aprobación o pendientes de pago.',
           422,
         );
       }
@@ -563,6 +801,61 @@ export class ReservationsService {
           'Los bloqueos administrativos no se editan desde este formulario.',
           422,
         );
+      }
+
+      const actorIsAdmin =
+        ctx.actorType === 'STAFF' && (ctx.role === 'ADMIN' || ctx.role === 'SUPERADMIN');
+      const settingsForModify = await tx.tenantSettings.findUnique({
+        where: { tenantId: ctx.tenantId },
+      });
+      const ruleSettingsForModify: RuleTenantSettings = {
+        depositRequiredCents: settingsForModify?.depositRequiredCents ?? 0,
+        arrearsToleranceMonths: settingsForModify?.arrearsToleranceMonths ?? 0,
+        extraGuestDeclaredCents: settingsForModify?.extraGuestDeclaredCents ?? 0,
+        generalAdvanceHours: settingsForModify?.generalAdvanceHours ?? 24,
+        shortNoticeAdvanceMinutes: settingsForModify?.shortNoticeAdvanceMinutes ?? 60,
+        frequencyWeekStart: settingsForModify?.frequencyWeekStart ?? 'MONDAY',
+        confirmWithCleaningCharge: settingsForModify?.confirmWithCleaningCharge ?? false,
+        cancellationPolicy:
+          (settingsForModify?.cancellationPolicy as RuleTenantSettings['cancellationPolicy']) ??
+          null,
+        defaultReservationPolicy:
+          (settingsForModify?.defaultReservationPolicy as AmenityReservationPolicy | null) ?? null,
+        demoteOwnerWithLongTermTenant: settingsForModify?.demoteOwnerWithLongTermTenant ?? true,
+      };
+      const existingPolicies = existing.amenities.map((ra) =>
+        resolveAmenityPolicy(ruleSettingsForModify, {
+          id: ra.amenity.id,
+          code: ra.amenity.code,
+          name: ra.amenity.name,
+          capacity: ra.amenity.capacity,
+          maxDurationMinutes: ra.amenity.maxDurationMinutes,
+          schedule: (ra.amenity.schedule as Record<string, RuleAmenityDaySchedule> | null) ?? null,
+          frequency:
+            (ra.amenity.frequency as { period: 'DAY' | 'WEEK' | 'MONTH'; max: number } | null) ??
+            null,
+          mode: ra.amenity.mode,
+          advancePolicy: ra.amenity.advancePolicy,
+          appliesGuestQuota: ra.amenity.appliesGuestQuota,
+          requiresDeposit: ra.amenity.requiresDeposit,
+          cleaningFeeCents: ra.amenity.cleaningFeeCents,
+          reservationPolicy:
+            (ra.amenity.reservationPolicy as AmenityReservationPolicy | null) ?? null,
+        }),
+      );
+      const modEval = evaluateModification({
+        now,
+        reservationStartsAt: existing.startsAt,
+        changeCount: existing.changeCount,
+        policies: existingPolicies,
+        actorIsAdmin,
+      });
+      if (!modEval.ok && modEval.code) {
+        throw new DomainError(modEval.code, REJECTION_MESSAGES_ES[modEval.code], 422, {
+          minHoursBefore: modEval.minHoursBefore,
+          maxChangesPerReservation: modEval.maxChangesPerReservation,
+          changeCount: existing.changeCount,
+        });
       }
 
       const tenant = await tx.tenant.findUnique({ where: { id: ctx.tenantId } });
@@ -652,6 +945,7 @@ export class ReservationsService {
           declaredAttendees: input.declaredAttendees,
           totalCents: result.totalCents,
           charges: result.charges as unknown as Prisma.InputJsonValue,
+          changeCount: { increment: 1 },
           amenities: {
             create: sortedAmenityIds.map((amenityId) => ({
               id: generateUuidV7(now.getTime()),
@@ -699,6 +993,16 @@ export class ReservationsService {
         targetCents: chargeCents(result.charges, 'EXTRA_GUEST'),
         now,
       });
+      if (updated.status === 'CONFIRMED') {
+        await syncRentalFeeCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId: existing.id,
+          targetCents: chargeCents(result.charges, 'RENTAL_FEE'),
+          allowDecrease: modEval.priceDecreasePolicy === 'CREDIT',
+          now,
+        });
+      }
 
       if (this.accessService) {
         if (updated.status === 'CONFIRMED') {

@@ -1,5 +1,6 @@
 export * from './types.js';
 export * from './timezone.js';
+export * from './policy-resolver.js';
 export * from './evaluate-reservation.js';
 
 export interface ParkingOvertimeConfig {

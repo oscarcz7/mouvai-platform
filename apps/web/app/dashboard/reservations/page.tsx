@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { CalendarDays, Check, Pencil, Plus, QrCode, Sparkles } from 'lucide-react';
+import { Ban, CalendarDays, Check, Pencil, Plus, QrCode, Sparkles, X } from 'lucide-react';
 import { Money, StatusBadge } from '@noah/ui';
 import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { QrTicketDrawer } from '../../../components/qr-ticket-drawer';
@@ -85,6 +85,16 @@ export default function ReservationsPage() {
   const [amenities, setAmenities] = useState<AmenityOption[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [blockDrawerOpen, setBlockDrawerOpen] = useState(false);
+  const [blockAmenityIds, setBlockAmenityIds] = useState<string[]>([]);
+  const [blockDate, setBlockDate] = useState(() => addDaysToDateKey(todayInZone(tenantTimezone), 1));
+  const [blockStart, setBlockStart] = useState('08:00');
+  const [blockEnd, setBlockEnd] = useState('12:00');
+  const [blockReason, setBlockReason] = useState('');
+  const [cancelTarget, setCancelTarget] = useState<ReservationRow | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelWaiveFee, setCancelWaiveFee] = useState(false);
+  const [cancelWaiveReason, setCancelWaiveReason] = useState('');
   const [editingReservationId, setEditingReservationId] = useState<string | null>(null);
   const [ticketReservationId, setTicketReservationId] = useState<string | null>(null);
 
@@ -249,21 +259,87 @@ export default function ReservationsPage() {
     }
   }
 
-  async function handleCancel(id: string) {
-    const reason = window.prompt('Motivo obligatorio de cancelación:');
-    if (!reason || !reason.trim()) return;
+  async function handleConfirmCancel(e: FormEvent) {
+    e.preventDefault();
+    if (!cancelTarget || !cancelReason.trim()) return;
+    setSaving(true);
     setPageError(null);
     try {
-      await apiFetch(`/reservations/${id}/cancel`, { method: 'POST', body: { reason } });
+      await apiFetch(`/reservations/${cancelTarget.id}/cancel`, {
+        method: 'POST',
+        body: {
+          reason: cancelReason.trim(),
+          ...(cancelWaiveFee ? { waiveFee: true, waiveReason: cancelWaiveReason.trim() } : {}),
+        },
+      });
+      setCancelTarget(null);
+      setCancelReason('');
+      setCancelWaiveFee(false);
+      setCancelWaiveReason('');
       setToast('Reserva cancelada y registrada en auditoría.');
       await loadData();
     } catch (err) {
       setPageError(err instanceof Error ? err.message : 'No se pudo cancelar la reserva.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleApprove(id: string) {
+    setPageError(null);
+    try {
+      await apiFetch(`/reservations/${id}/approve`, { method: 'POST' });
+      setToast('Reserva aprobada, confirmada y QR emitido.');
+      await loadData();
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'No se pudo aprobar la reserva.');
+    }
+  }
+
+  async function handleReject(id: string) {
+    const reason = window.prompt('Motivo obligatorio de rechazo:');
+    if (!reason || !reason.trim()) return;
+    setPageError(null);
+    try {
+      await apiFetch(`/reservations/${id}/reject`, { method: 'POST', body: { reason: reason.trim() } });
+      setToast('Solicitud rechazada y registrada en auditoría.');
+      await loadData();
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'No se pudo rechazar la solicitud.');
+    }
+  }
+
+  async function handleCreateAdminBlock(e: FormEvent) {
+    e.preventDefault();
+    if (blockAmenityIds.length === 0 || !blockReason.trim()) return;
+    setSaving(true);
+    setPageError(null);
+    try {
+      await apiFetch('/reservations/admin-blocks', {
+        method: 'POST',
+        body: {
+          amenityIds: blockAmenityIds,
+          startsAt: zonedTimeToUtcIso(blockDate, `${blockStart}:00`, tenantTimezone),
+          endsAt: zonedTimeToUtcIso(blockDate, `${blockEnd}:00`, tenantTimezone),
+          reason: blockReason.trim(),
+        },
+      });
+      setBlockDrawerOpen(false);
+      setBlockAmenityIds([]);
+      setBlockReason('');
+      setToast('Bloqueo administrativo registrado.');
+      await loadData();
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : 'No se pudo crear el bloqueo administrativo.');
+    } finally {
+      setSaving(false);
     }
   }
 
   const confirmedCount = rows.filter((r) => r.status === 'CONFIRMED').length;
-  const pendingCount = rows.filter((r) => r.status === 'PENDING_PAYMENT' || r.status === 'IN_REVIEW').length;
+  const pendingCount = rows.filter(
+    (r) => r.status === 'PENDING_PAYMENT' || r.status === 'PENDING_APPROVAL' || r.status === 'IN_REVIEW',
+  ).length;
 
   return (
     <section className="internal-page">
@@ -274,13 +350,26 @@ export default function ReservationsPage() {
         icon={CalendarDays}
         actions={
           canManage && (
-            <button
-              type="button"
-              className="h-btn-dark"
-              onClick={openNewDrawer}
-            >
-              <Plus size={15} /> Nueva reserva
-            </button>
+            <>
+              <button
+                type="button"
+                className="h-btn-outline"
+                onClick={() => {
+                  setBlockAmenityIds([]);
+                  setBlockReason('');
+                  setBlockDrawerOpen(true);
+                }}
+              >
+                <Ban size={14} /> Bloqueo admin
+              </button>
+              <button
+                type="button"
+                className="h-btn-dark"
+                onClick={openNewDrawer}
+              >
+                <Plus size={15} /> Nueva reserva
+              </button>
+            </>
           )
         }
       />
@@ -347,6 +436,24 @@ export default function ReservationsPage() {
                   {canManage && (
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}>
+                        {r.status === 'PENDING_APPROVAL' && (
+                          <>
+                            <button
+                              type="button"
+                              className="h-btn-dark h-btn-sm"
+                              onClick={() => void handleApprove(r.id)}
+                            >
+                              <Check size={13} /> Aprobar
+                            </button>
+                            <button
+                              type="button"
+                              className="h-btn-danger h-btn-sm"
+                              onClick={() => void handleReject(r.id)}
+                            >
+                              <X size={13} /> Rechazar
+                            </button>
+                          </>
+                        )}
                         {r.status === 'CONFIRMED' && (
                           <button
                             type="button"
@@ -356,7 +463,7 @@ export default function ReservationsPage() {
                             <QrCode size={13} /> Ticket QR
                           </button>
                         )}
-                        {['CONFIRMED', 'PENDING_PAYMENT', 'IN_REVIEW'].includes(r.status) && r.unit && (
+                        {['CONFIRMED', 'PENDING_PAYMENT', 'PENDING_APPROVAL', 'IN_REVIEW'].includes(r.status) && r.unit && (
                           <button
                             type="button"
                             className="h-btn-outline h-btn-sm"
@@ -365,8 +472,17 @@ export default function ReservationsPage() {
                             <Pencil size={13} /> Editar
                           </button>
                         )}
-                        {['CONFIRMED', 'PENDING_PAYMENT', 'IN_REVIEW'].includes(r.status) && (
-                          <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleCancel(r.id)}>
+                        {['CONFIRMED', 'PENDING_PAYMENT', 'IN_REVIEW', 'ADMIN_BLOCK'].includes(r.status) && (
+                          <button
+                            type="button"
+                            className="h-btn-danger h-btn-sm"
+                            onClick={() => {
+                              setCancelTarget(r);
+                              setCancelReason('');
+                              setCancelWaiveFee(false);
+                              setCancelWaiveReason('');
+                            }}
+                          >
                             Cancelar
                           </button>
                         )}
@@ -385,7 +501,7 @@ export default function ReservationsPage() {
         title={editingReservationId ? 'Editar reserva' : 'Nueva reserva'}
         subtitle={
           editingReservationId
-            ? 'Modifica espacio, fecha, horario o asistentes. Si está confirmada, el QR se actualiza automáticamente en Hikvision.'
+            ? 'Modifica espacio, fecha, horario o asistentes. Si está confirmada, el QR se actualiza automáticamente en el lector.'
             : 'Simula contra el motor de reglas (mora, garantía, rol, aforo y combos) antes de confirmar.'
         }
         onClose={() => {
@@ -534,6 +650,104 @@ export default function ReservationsPage() {
             </button>
             <button type="submit" disabled={!simulation?.ok || saving} className="h-btn-dark">
               {saving ? 'Guardando…' : editingReservationId ? 'Guardar cambios' : 'Confirmar reserva'}
+            </button>
+          </div>
+        </form>
+      </HabitatDrawer>
+
+      <HabitatDrawer
+        open={blockDrawerOpen}
+        title="Bloqueo administrativo de área"
+        subtitle="Impide nuevas reservas durante mantenimiento, limpieza profunda o eventos del edificio."
+        onClose={() => setBlockDrawerOpen(false)}
+        width={460}
+      >
+        <form onSubmit={handleCreateAdminBlock} style={{ display: 'grid', gap: '14px' }}>
+          <div style={{ display: 'grid', gap: '6px' }}>
+            <span style={{ fontSize: '12.5px', fontWeight: 600 }}>Áreas a bloquear</span>
+            {amenities.map((a) => {
+              const checked = blockAmenityIds.includes(a.id);
+              return (
+                <label key={a.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setBlockAmenityIds((prev) =>
+                        checked ? prev.filter((id) => id !== a.id) : [...prev, a.id],
+                      )
+                    }
+                  />
+                  {a.name}
+                </label>
+              );
+            })}
+          </div>
+          <label className="h-field">
+            Fecha
+            <input type="date" required value={blockDate} onChange={(e) => setBlockDate(e.target.value)} className="h-input" />
+          </label>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <label className="h-field">
+              Inicio
+              <input type="time" required value={blockStart} onChange={(e) => setBlockStart(e.target.value)} className="h-input" />
+            </label>
+            <label className="h-field">
+              Fin
+              <input type="time" required value={blockEnd} onChange={(e) => setBlockEnd(e.target.value)} className="h-input" />
+            </label>
+          </div>
+          <label className="h-field">
+            Motivo del bloqueo
+            <input required value={blockReason} onChange={(e) => setBlockReason(e.target.value)} placeholder="ej. Mantenimiento programado" className="h-input" />
+          </label>
+          <div className="h-drawer-footer">
+            <button type="button" className="h-btn-outline" onClick={() => setBlockDrawerOpen(false)}>
+              Cancelar
+            </button>
+            <button type="submit" disabled={saving || blockAmenityIds.length === 0} className="h-btn-dark">
+              {saving ? 'Bloqueando…' : 'Crear bloqueo'}
+            </button>
+          </div>
+        </form>
+      </HabitatDrawer>
+
+      <HabitatDrawer
+        open={cancelTarget !== null}
+        title="Cancelar reserva"
+        subtitle={
+          cancelTarget
+            ? `${cancelTarget.amenities.map((a) => a.amenity.name).join(' + ')} · ${cancelTarget.unit ? `Depto. ${cancelTarget.unit.number}` : 'Bloqueo admin'}`
+            : ''
+        }
+        onClose={() => setCancelTarget(null)}
+        width={440}
+      >
+        <form onSubmit={handleConfirmCancel} style={{ display: 'grid', gap: '14px' }}>
+          <label className="h-field">
+            Motivo obligatorio de cancelación
+            <input required value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="ej. Cambio de planes del residente" className="h-input" />
+          </label>
+          {cancelTarget?.unit && (
+            <>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                <input type="checkbox" checked={cancelWaiveFee} onChange={(e) => setCancelWaiveFee(e.target.checked)} />
+                Condonar cargo por cancelación tardía (si aplica)
+              </label>
+              {cancelWaiveFee && (
+                <label className="h-field">
+                  Motivo de condonación (queda en auditoría)
+                  <input required value={cancelWaiveReason} onChange={(e) => setCancelWaiveReason(e.target.value)} placeholder="ej. Fuerza mayor justificada" className="h-input" />
+                </label>
+              )}
+            </>
+          )}
+          <div className="h-drawer-footer">
+            <button type="button" className="h-btn-outline" onClick={() => setCancelTarget(null)}>
+              Volver
+            </button>
+            <button type="submit" disabled={saving} className="h-btn-danger">
+              {saving ? 'Cancelando…' : 'Confirmar cancelación'}
             </button>
           </div>
         </form>

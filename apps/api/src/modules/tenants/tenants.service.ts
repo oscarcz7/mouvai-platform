@@ -1,5 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type OccupancyRole, type TenantContext } from '@noah/domain';
+import {
+  DomainError,
+  generateUuidV7,
+  type AmenityReservationPolicy,
+  type OccupancyRole,
+  type TenantContext,
+} from '@noah/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { buildComboKey, validateAmenityInput } from '../catalog/catalog.validation.js';
@@ -39,6 +45,8 @@ export interface BuildingConfigImportJson {
     frequencyWeekStart?: string;
     monthlyFeeDueDay?: number;
     confirmWithCleaningCharge?: boolean;
+    demoteOwnerWithLongTermTenant?: boolean;
+    defaultReservationPolicy?: AmenityReservationPolicy | null;
     cancellationPolicy?: Record<string, unknown>;
   };
   unitTypes: Array<{ code: string; name: string; bedrooms?: number; includedGuests: number }>;
@@ -55,9 +63,10 @@ export interface BuildingConfigImportJson {
     requiresDeposit: boolean;
     cleaningFeeCents: number;
     hasReader: boolean;
+    reservationPolicy?: AmenityReservationPolicy | null;
     allowedRoles: OccupancyRole[];
   }>;
-  cleaningCombos: Array<{ amenities: string[]; feeCents: number }>;
+  cleaningCombos: Array<{ amenities: string[]; feeCents: number; capacityOverride?: number | null }>;
   parking: {
     spots: number;
     freeMinutes: number;
@@ -392,6 +401,16 @@ export class TenantsService {
         ...(config.settings.confirmWithCleaningCharge !== undefined
           ? { confirmWithCleaningCharge: config.settings.confirmWithCleaningCharge }
           : {}),
+        ...(config.settings.demoteOwnerWithLongTermTenant !== undefined
+          ? { demoteOwnerWithLongTermTenant: config.settings.demoteOwnerWithLongTermTenant }
+          : {}),
+        ...(config.settings.defaultReservationPolicy !== undefined
+          ? {
+              defaultReservationPolicy: config.settings.defaultReservationPolicy
+                ? (config.settings.defaultReservationPolicy as unknown as Prisma.InputJsonValue)
+                : Prisma.JsonNull,
+            }
+          : {}),
         cancellationPolicy: (config.settings.cancellationPolicy ?? null) as Prisma.InputJsonValue,
       };
       if (existingSettings) {
@@ -441,6 +460,13 @@ export class TenantsService {
             requiresDeposit: a.requiresDeposit,
             cleaningFeeCents: a.cleaningFeeCents,
             hasReader: a.hasReader,
+            ...(a.reservationPolicy !== undefined
+              ? {
+                  reservationPolicy: a.reservationPolicy
+                    ? (a.reservationPolicy as unknown as Prisma.InputJsonValue)
+                    : Prisma.JsonNull,
+                }
+              : {}),
           },
           create: {
             id: generateUuidV7(),
@@ -457,6 +483,13 @@ export class TenantsService {
             requiresDeposit: a.requiresDeposit,
             cleaningFeeCents: a.cleaningFeeCents,
             hasReader: a.hasReader,
+            ...(a.reservationPolicy !== undefined
+              ? {
+                  reservationPolicy: a.reservationPolicy
+                    ? (a.reservationPolicy as unknown as Prisma.InputJsonValue)
+                    : Prisma.JsonNull,
+                }
+              : {}),
           },
         });
         amenityIdByCode.set(aCode, savedAmenity.id);
@@ -621,6 +654,8 @@ export class TenantsService {
             frequencyWeekStart: settings.frequencyWeekStart,
             monthlyFeeDueDay: settings.monthlyFeeDueDay,
             confirmWithCleaningCharge: settings.confirmWithCleaningCharge,
+            demoteOwnerWithLongTermTenant: settings.demoteOwnerWithLongTermTenant,
+            defaultReservationPolicy: settings.defaultReservationPolicy ?? Prisma.JsonNull,
             cancellationPolicy: settings.cancellationPolicy ?? Prisma.JsonNull,
           },
         });
@@ -659,6 +694,7 @@ export class TenantsService {
             requiresDeposit: a.requiresDeposit,
             cleaningFeeCents: a.cleaningFeeCents,
             hasReader: a.hasReader,
+            reservationPolicy: a.reservationPolicy ?? Prisma.JsonNull,
           },
         });
       }
@@ -685,6 +721,7 @@ export class TenantsService {
             comboKey,
             amenityIds: comboKey.split('+'),
             feeCents: c.feeCents,
+            capacityOverride: c.capacityOverride ?? null,
           },
         });
       }

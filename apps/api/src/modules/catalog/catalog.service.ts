@@ -1,5 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { DomainError, generateUuidV7, type OccupancyRole, type TenantContext } from '@noah/domain';
+import {
+  DomainError,
+  generateUuidV7,
+  type AmenityReservationPolicy,
+  type OccupancyRole,
+  type TenantContext,
+} from '@noah/domain';
+import {
+  formatBuildingPolicyAddendum,
+  resolveAmenityPolicy,
+  type RuleAmenity,
+  type RuleTenantSettings,
+} from '@noah/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
@@ -24,6 +36,8 @@ export interface UpsertSettingsInput {
   frequencyWeekStart?: string;
   monthlyFeeDueDay?: number;
   confirmWithCleaningCharge?: boolean;
+  demoteOwnerWithLongTermTenant?: boolean;
+  defaultReservationPolicy?: AmenityReservationPolicy | Prisma.JsonValue | null;
   cancellationPolicy?: Record<string, unknown> | null;
 }
 
@@ -40,6 +54,8 @@ export interface UpsertAmenityInput {
   requiresDeposit: boolean;
   cleaningFeeCents: number;
   hasReader: boolean;
+  reservationPolicy?: AmenityReservationPolicy | null;
+  mutuallyExclusiveAmenityIds?: string[];
 }
 
 @Injectable()
@@ -107,6 +123,17 @@ export class CatalogService {
         ...(input.monthlyFeeDueDay !== undefined ? { monthlyFeeDueDay: input.monthlyFeeDueDay } : {}),
         ...(input.confirmWithCleaningCharge !== undefined
           ? { confirmWithCleaningCharge: input.confirmWithCleaningCharge }
+          : {}),
+        ...(input.demoteOwnerWithLongTermTenant !== undefined
+          ? { demoteOwnerWithLongTermTenant: input.demoteOwnerWithLongTermTenant }
+          : {}),
+        ...(input.defaultReservationPolicy !== undefined
+          ? {
+              defaultReservationPolicy:
+                input.defaultReservationPolicy !== null
+                  ? (input.defaultReservationPolicy as unknown as Prisma.InputJsonValue)
+                  : Prisma.JsonNull,
+            }
           : {}),
         // null (explicit clear) and undefined both store JSON null; Prisma rejects a raw null here.
         cancellationPolicy:
@@ -252,6 +279,17 @@ export class CatalogService {
         requiresDeposit: input.requiresDeposit,
         cleaningFeeCents: input.cleaningFeeCents,
         hasReader: input.hasReader,
+        ...(input.reservationPolicy !== undefined
+          ? {
+              reservationPolicy:
+                input.reservationPolicy !== null
+                  ? (input.reservationPolicy as unknown as Prisma.InputJsonValue)
+                  : Prisma.JsonNull,
+            }
+          : {}),
+        ...(input.mutuallyExclusiveAmenityIds !== undefined
+          ? { mutuallyExclusiveAmenityIds: input.mutuallyExclusiveAmenityIds }
+          : {}),
       };
 
       const saved = before
@@ -361,7 +399,10 @@ export class CatalogService {
     );
   }
 
-  async createCleaningCombo(ctx: TenantContext, input: { amenityIds: string[]; feeCents: number }) {
+  async createCleaningCombo(
+    ctx: TenantContext,
+    input: { amenityIds: string[]; feeCents: number; capacityOverride?: number | null },
+  ) {
     if (!Number.isInteger(input.feeCents) || input.feeCents <= 0) {
       throw new DomainError('INVALID_COMBO_FEE', 'La tarifa del combo debe ser mayor a 0.', 422);
     }
@@ -402,6 +443,7 @@ export class CatalogService {
           comboKey,
           amenityIds: sortedIds,
           feeCents: input.feeCents,
+          ...(input.capacityOverride !== undefined ? { capacityOverride: input.capacityOverride } : {}),
         },
       });
       await this.recordAudit(tx, ctx, 'CLEANING_COMBO_CREATED', 'CleaningCombo', created.id, null, created);
@@ -410,7 +452,11 @@ export class CatalogService {
     });
   }
 
-  async updateCleaningCombo(ctx: TenantContext, comboId: string, input: { feeCents: number }) {
+  async updateCleaningCombo(
+    ctx: TenantContext,
+    comboId: string,
+    input: { feeCents: number; capacityOverride?: number | null },
+  ) {
     if (!Number.isInteger(input.feeCents) || input.feeCents <= 0) {
       throw new DomainError('INVALID_COMBO_FEE', 'La tarifa del combo debe ser mayor a 0.', 422);
     }
@@ -423,7 +469,10 @@ export class CatalogService {
       }
       const updated = await tx.cleaningCombo.update({
         where: { id: existing.id },
-        data: { feeCents: input.feeCents },
+        data: {
+          feeCents: input.feeCents,
+          ...(input.capacityOverride !== undefined ? { capacityOverride: input.capacityOverride } : {}),
+        },
       });
       await this.recordAudit(
         tx,
@@ -495,6 +544,118 @@ export class CatalogService {
           });
       await this.recordAudit(tx, ctx, 'PARKING_CONFIG_UPDATED', 'ParkingConfig', saved.id, before, saved);
       return saved;
+    });
+  }
+
+  async listHolidays(ctx: TenantContext) {
+    return this.prisma.withTenant(ctx, (tx) =>
+      tx.tenantHoliday.findMany({ where: { tenantId: ctx.tenantId }, orderBy: { date: 'asc' } }),
+    );
+  }
+
+  async upsertHoliday(
+    ctx: TenantContext,
+    input: {
+      date: string;
+      name: string;
+      closed?: boolean;
+      customHours?: { open: string; close: string } | Array<{ open: string; close: string }> | null;
+    },
+  ) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const before = await tx.tenantHoliday.findUnique({
+        where: { tenantId_date: { tenantId: ctx.tenantId, date: input.date } },
+      });
+      const data = {
+        name: input.name.trim(),
+        closed: input.closed ?? true,
+        customHours:
+          input.customHours !== undefined && input.customHours !== null
+            ? (input.customHours as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
+      };
+      const saved = before
+        ? await tx.tenantHoliday.update({ where: { id: before.id }, data })
+        : await tx.tenantHoliday.create({
+            data: { id: generateUuidV7(), tenantId: ctx.tenantId, date: input.date, ...data },
+          });
+      await this.recordAudit(tx, ctx, 'HOLIDAY_SAVED', 'TenantHoliday', saved.id, before, saved);
+      invalidateTenantConversationContext(ctx.tenantId);
+      return saved;
+    });
+  }
+
+  async deleteHoliday(ctx: TenantContext, id: string) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const existing = await tx.tenantHoliday.findFirst({ where: { id, tenantId: ctx.tenantId } });
+      if (!existing) {
+        throw new DomainError('HOLIDAY_NOT_FOUND', 'Feriado no encontrado.', 404);
+      }
+      await tx.tenantHoliday.delete({ where: { id } });
+      await this.recordAudit(tx, ctx, 'HOLIDAY_DELETED', 'TenantHoliday', id, existing, null);
+      invalidateTenantConversationContext(ctx.tenantId);
+      return { deleted: true };
+    });
+  }
+
+  /**
+   * Generates the effective policy summary and Markdown manual addendum for the building
+   * from a single source of truth (`resolveAmenityPolicy`).
+   */
+  async getPolicySummary(ctx: TenantContext) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const [tenant, settings, amenities] = await Promise.all([
+        tx.tenant.findUnique({ where: { id: ctx.tenantId }, select: { name: true, timezone: true } }),
+        tx.tenantSettings.findUnique({ where: { tenantId: ctx.tenantId } }),
+        tx.amenity.findMany({ where: { tenantId: ctx.tenantId }, orderBy: { name: 'asc' } }),
+      ]);
+      const ruleSettings: RuleTenantSettings = {
+        depositRequiredCents: settings?.depositRequiredCents ?? 0,
+        arrearsToleranceMonths: settings?.arrearsToleranceMonths ?? 0,
+        extraGuestDeclaredCents: settings?.extraGuestDeclaredCents ?? 0,
+        generalAdvanceHours: settings?.generalAdvanceHours ?? 24,
+        shortNoticeAdvanceMinutes: settings?.shortNoticeAdvanceMinutes ?? 60,
+        frequencyWeekStart: settings?.frequencyWeekStart ?? 'MONDAY',
+        confirmWithCleaningCharge: settings?.confirmWithCleaningCharge ?? false,
+        cancellationPolicy: (settings?.cancellationPolicy as RuleTenantSettings['cancellationPolicy']) ?? null,
+        defaultReservationPolicy:
+          (settings?.defaultReservationPolicy as AmenityReservationPolicy | null) ?? null,
+        demoteOwnerWithLongTermTenant: settings?.demoteOwnerWithLongTermTenant ?? true,
+      };
+      const resolved = amenities.map((a) => {
+        const ruleAmenity: RuleAmenity = {
+          id: a.id,
+          code: a.code,
+          name: a.name,
+          capacity: a.capacity,
+          maxDurationMinutes: a.maxDurationMinutes,
+          schedule: (a.schedule as RuleAmenity['schedule']) ?? null,
+          frequency: (a.frequency as RuleAmenity['frequency']) ?? null,
+          mode: a.mode,
+          advancePolicy: a.advancePolicy,
+          appliesGuestQuota: a.appliesGuestQuota,
+          requiresDeposit: a.requiresDeposit,
+          cleaningFeeCents: a.cleaningFeeCents,
+          reservationPolicy: (a.reservationPolicy as AmenityReservationPolicy | null) ?? null,
+          mutuallyExclusiveAmenityIds: a.mutuallyExclusiveAmenityIds ?? [],
+        };
+        return {
+          amenity: ruleAmenity,
+          policy: resolveAmenityPolicy(ruleSettings, ruleAmenity),
+        };
+      });
+      const buildingName = tenant?.name ?? 'Edificio';
+      return {
+        buildingName,
+        timezone: tenant?.timezone ?? 'America/Guayaquil',
+        markdown: formatBuildingPolicyAddendum(buildingName, resolved),
+        amenities: resolved.map((r) => ({
+          amenityId: r.amenity.id,
+          code: r.amenity.code,
+          name: r.amenity.name,
+          policy: r.policy,
+        })),
+      };
     });
   }
 }

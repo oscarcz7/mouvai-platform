@@ -39,6 +39,7 @@ enum OccupancyRole {
 }
 
 enum ReservationStatus {
+  PENDING_APPROVAL
   PENDING_PAYMENT
   IN_REVIEW
   CONFIRMED
@@ -51,7 +52,9 @@ enum ReservationStatus {
 enum LedgerEntryType {
   MONTHLY_FEE
   CLEANING
+  RENTAL_FEE
   EXTRA_GUEST
+  CANCELLATION_FEE
   PARKING_OVERTIME
   DAMAGE
   PAYMENT
@@ -155,6 +158,7 @@ model Tenant {
   waMessages      WaMessage[]
   waConversationStates WaConversationState[]
   manualChunks    TenantManualChunk[]
+  holidays        TenantHoliday[]
 
   @@map("tenants")
 }
@@ -301,9 +305,13 @@ model TenantSettings {
   /// Day of the billing month (1-31, clamped to the month's last day) on which the monthly fee is due.
   monthlyFeeDueDay            Int      @default(10) @map("monthly_fee_due_day")
   /// ADR-0008: confirm areas with a cleaning charge at once; the charge is posted to the unit account.
-  confirmWithCleaningCharge   Boolean  @default(false) @map("confirm_with_cleaning_charge")
-  cancellationPolicy          Json?    @map("cancellation_policy")
-  createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  confirmWithCleaningCharge     Boolean  @default(false) @map("confirm_with_cleaning_charge")
+  cancellationPolicy            Json?    @map("cancellation_policy")
+  /// Spec 006b: Building-level default reservation policy inherited by amenities.
+  defaultReservationPolicy      Json?    @map("default_reservation_policy")
+  /// Spec 006b: When true, an active LONG_TERM_TENANT automatically demotes OWNER_RESIDENT -> OWNER_LANDLORD.
+  demoteOwnerWithLongTermTenant Boolean  @default(true) @map("demote_owner_with_long_term_tenant")
+  createdAt                     DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -345,9 +353,13 @@ model Amenity {
   advancePolicy      AdvancePolicy @map("advance_policy")
   appliesGuestQuota  Boolean       @default(false) @map("applies_guest_quota")
   requiresDeposit    Boolean       @default(false) @map("requires_deposit")
-  cleaningFeeCents   Int           @default(0) @map("cleaning_fee_cents")
-  hasReader          Boolean       @default(false) @map("has_reader")
-  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  cleaningFeeCents            Int           @default(0) @map("cleaning_fee_cents")
+  hasReader                   Boolean       @default(false) @map("has_reader")
+  /// Spec 006b: Per-area structured reservation policy overriding building defaults.
+  reservationPolicy           Json?         @map("reservation_policy")
+  /// Spec 006b: Other amenities that cannot be booked overlapping with this amenity (e.g. divisible halls).
+  mutuallyExclusiveAmenityIds String[]      @default([]) @map("mutually_exclusive_amenity_ids") @db.Uuid
+  createdAt                   DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
   tenant      Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -382,9 +394,10 @@ model CleaningCombo {
   id         String   @id @db.Uuid
   tenantId   String   @map("tenant_id") @db.Uuid
   comboKey   String   @map("combo_key")
-  amenityIds String[] @map("amenity_ids") @db.Uuid
-  feeCents   Int      @map("fee_cents")
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+  amenityIds       String[] @map("amenity_ids") @db.Uuid
+  feeCents         Int      @map("fee_cents")
+  capacityOverride Int?     @map("capacity_override")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -502,6 +515,7 @@ model Reservation {
   charges            Json?
   holdExpiresAt      DateTime?         @map("hold_expires_at") @db.Timestamptz
   cancellationReason String?           @map("cancellation_reason")
+  changeCount        Int               @default(0) @map("change_count")
   idempotencyKey     String?           @map("idempotency_key")
   createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime          @updatedAt @map("updated_at") @db.Timestamptz
@@ -872,4 +886,23 @@ model TenantManualChunk {
   @@unique([tenantId, documentName, chunkIndex])
   @@index([tenantId])
   @@map("tenant_manual_chunks")
+}
+
+/// Building holiday / special schedule overrides (RLS)
+model TenantHoliday {
+  id          String   @id @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  /// Local date YYYY-MM-DD in building timezone
+  date        String
+  name        String
+  closed      Boolean  @default(true)
+  customHours Json?    @map("custom_hours")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, date])
+  @@index([tenantId])
+  @@map("tenant_holidays")
 }

@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Download, Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { type AmenityReservationPolicy } from '@noah/domain';
 import { Money } from '@noah/ui';
 import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
 import { getAmenityModeMeta } from '../../../lib/labels';
@@ -11,6 +12,7 @@ import {
   catalogApi,
   type CleaningComboDto,
   type ParkingConfigDto,
+  type TenantHolidayDto,
   type TenantSettingsDto,
   type UnitTypeDto,
 } from '../../../lib/api/catalog';
@@ -65,7 +67,7 @@ const PERIOD_LABELS: Record<'DAY' | 'WEEK' | 'MONTH', string> = {
   MONTH: 'mes',
 };
 
-type TabKey = 'settings' | 'amenities' | 'matrix' | 'unitTypes' | 'combos' | 'parking';
+type TabKey = 'settings' | 'amenities' | 'matrix' | 'unitTypes' | 'combos' | 'parking' | 'holidays';
 
 function centsToDollars(cents: number): string {
   return (cents / 100).toFixed(2);
@@ -83,6 +85,7 @@ export default function BuildingConfigPage() {
   const [unitTypes, setUnitTypes] = useState<UnitTypeDto[]>([]);
   const [amenities, setAmenities] = useState<AmenityDto[]>([]);
   const [combos, setCombos] = useState<CleaningComboDto[]>([]);
+  const [holidays, setHolidays] = useState<TenantHolidayDto[]>([]);
   const [parking, setParking] = useState<ParkingConfigDto | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -102,6 +105,7 @@ export default function BuildingConfigPage() {
   const [weekStart, setWeekStart] = useState('MONDAY');
   const [feeDueDay, setFeeDueDay] = useState('');
   const [confirmWithCleaning, setConfirmWithCleaning] = useState(false);
+  const [demoteOwner, setDemoteOwner] = useState(true);
   const [cancelMinHours, setCancelMinHours] = useState('');
   const [cancelCleaning, setCancelCleaning] = useState<'NON_REFUNDABLE' | 'REFUNDABLE' | 'CREDIT'>('NON_REFUNDABLE');
 
@@ -128,6 +132,31 @@ export default function BuildingConfigPage() {
   const [amRequiresDeposit, setAmRequiresDeposit] = useState(false);
   const [amCleaningDollars, setAmCleaningDollars] = useState('0.00');
   const [amHasReader, setAmHasReader] = useState(true);
+  // Spec 006b per-area policy overrides (blank = inherit from building defaults)
+  const [polMinDuration, setPolMinDuration] = useState('');
+  const [polStepMinutes, setPolStepMinutes] = useState('');
+  const [polBufferMinutes, setPolBufferMinutes] = useState('');
+  const [polMinAdvanceMin, setPolMinAdvanceMin] = useState('');
+  const [polMaxAdvanceDays, setPolMaxAdvanceDays] = useState('');
+  const [polMaxHoursDay, setPolMaxHoursDay] = useState('');
+  const [polMaxActiveFuture, setPolMaxActiveFuture] = useState('');
+  const [polScope, setPolScope] = useState<'UNIT' | 'PERSON'>('UNIT');
+  const [polPoolKey, setPolPoolKey] = useState('');
+  const [polExemptArrears, setPolExemptArrears] = useState(false);
+  const [polPricingModel, setPolPricingModel] = useState<'' | 'FREE' | 'FLAT' | 'HOURLY' | 'PER_SLOT' | 'PER_ATTENDEE'>('');
+  const [polUnitAmountUsd, setPolUnitAmountUsd] = useState('');
+  const [polPaymentMode, setPolPaymentMode] = useState<'' | 'PREPAID' | 'POSTPAID_LEDGER' | 'APPROVAL_REQUIRED'>('');
+  const [polDepositUsd, setPolDepositUsd] = useState('');
+  const [polCancelMinH, setPolCancelMinH] = useState('');
+  const [polCancelFeeUsd, setPolCancelFeeUsd] = useState('');
+  const [polModifyEnabled, setPolModifyEnabled] = useState(true);
+  const [polModifyMinH, setPolModifyMinH] = useState('');
+  const [polModifyMaxChanges, setPolModifyMaxChanges] = useState('');
+
+  const [holidayDrawer, setHolidayDrawer] = useState(false);
+  const [holDate, setHolDate] = useState('');
+  const [holName, setHolName] = useState('');
+  const [holClosed, setHolClosed] = useState(true);
 
   const [utDrawer, setUtDrawer] = useState<'none' | 'create' | 'edit'>('none');
   const [utCode, setUtCode] = useState('');
@@ -157,6 +186,7 @@ export default function BuildingConfigPage() {
     setWeekStart(s?.frequencyWeekStart || 'MONDAY');
     setFeeDueDay(s?.monthlyFeeDueDay !== undefined ? String(s.monthlyFeeDueDay) : '');
     setConfirmWithCleaning(Boolean(s?.confirmWithCleaningCharge));
+    setDemoteOwner(s?.demoteOwnerWithLongTermTenant !== false);
     setCancelMinHours(
       s?.cancellationPolicy?.minHoursBefore !== undefined ? String(s.cancellationPolicy.minHoursBefore) : '',
     );
@@ -175,14 +205,16 @@ export default function BuildingConfigPage() {
   /** Reloads only the catalog lists (keeps unsaved edits in the settings/parking forms). */
   const reloadLists = useCallback(async () => {
     if (!tenantId) return;
-    const [ut, am, cb] = await Promise.all([
+    const [ut, am, cb, hol] = await Promise.all([
       catalogApi.listUnitTypes(token, tenantId),
       catalogApi.listAmenities(token, tenantId),
       catalogApi.listCombos(token, tenantId),
+      catalogApi.listHolidays(token, tenantId).catch(() => []),
     ]);
     setUnitTypes(ut);
     setAmenities(am);
     setCombos(cb);
+    setHolidays(hol);
   }, [token, tenantId]);
 
   const loadAll = useCallback(async () => {
@@ -227,6 +259,7 @@ export default function BuildingConfigPage() {
         frequencyWeekStart: weekStart,
         monthlyFeeDueDay: Number(feeDueDay),
         confirmWithCleaningCharge: confirmWithCleaning,
+        demoteOwnerWithLongTermTenant: demoteOwner,
         cancellationPolicy:
           cancelMinHours === ''
             ? null
@@ -283,6 +316,25 @@ export default function BuildingConfigPage() {
     setAmRequiresDeposit(false);
     setAmCleaningDollars('0.00');
     setAmHasReader(true);
+    setPolMinDuration('');
+    setPolStepMinutes('');
+    setPolBufferMinutes('');
+    setPolMinAdvanceMin('');
+    setPolMaxAdvanceDays('');
+    setPolMaxHoursDay('');
+    setPolMaxActiveFuture('');
+    setPolScope('UNIT');
+    setPolPoolKey('');
+    setPolExemptArrears(false);
+    setPolPricingModel('');
+    setPolUnitAmountUsd('');
+    setPolPaymentMode('');
+    setPolDepositUsd('');
+    setPolCancelMinH('');
+    setPolCancelFeeUsd('');
+    setPolModifyEnabled(true);
+    setPolModifyMinH('');
+    setPolModifyMaxChanges('');
     setAmenityDrawer('create');
   }
 
@@ -320,6 +372,44 @@ export default function BuildingConfigPage() {
     setAmRequiresDeposit(a.requiresDeposit);
     setAmCleaningDollars(centsToDollars(a.cleaningFeeCents));
     setAmHasReader(a.hasReader);
+    const p = a.reservationPolicy ?? {};
+    setPolMinDuration(p.limits?.minDurationMinutes ? String(p.limits.minDurationMinutes) : '');
+    setPolStepMinutes(p.schedule?.durationStepMinutes ? String(p.schedule.durationStepMinutes) : '');
+    setPolBufferMinutes(p.schedule?.bufferMinutes ? String(p.schedule.bufferMinutes) : '');
+    setPolMinAdvanceMin(
+      p.limits?.minAdvanceMinutes !== undefined && p.limits?.minAdvanceMinutes !== null
+        ? String(p.limits.minAdvanceMinutes)
+        : '',
+    );
+    setPolMaxAdvanceDays(p.limits?.maxAdvanceDays ? String(p.limits.maxAdvanceDays) : '');
+    setPolMaxHoursDay(p.limits?.maxHoursPerDay ? String(p.limits.maxHoursPerDay) : '');
+    setPolMaxActiveFuture(p.limits?.maxActiveFuture ? String(p.limits.maxActiveFuture) : '');
+    setPolScope(p.limits?.scope ?? 'UNIT');
+    setPolPoolKey(p.limits?.quotaPoolKey ?? '');
+    setPolExemptArrears(Boolean(p.limits?.exemptFromArrears));
+    setPolPricingModel(p.pricing?.model ?? '');
+    setPolUnitAmountUsd(
+      p.pricing?.unitAmountCents !== undefined ? centsToDollars(p.pricing.unitAmountCents) : '',
+    );
+    setPolPaymentMode(p.pricing?.paymentMode ?? '');
+    setPolDepositUsd(
+      p.pricing?.depositCents !== undefined && p.pricing?.depositCents !== null
+        ? centsToDollars(p.pricing.depositCents)
+        : '',
+    );
+    setPolCancelMinH(
+      p.cancel?.minHoursBefore !== undefined ? String(p.cancel.minHoursBefore) : '',
+    );
+    setPolCancelFeeUsd(p.cancel?.feeCents ? centsToDollars(p.cancel.feeCents) : '');
+    setPolModifyEnabled(p.modify?.enabled !== false);
+    setPolModifyMinH(
+      p.modify?.minHoursBefore !== undefined ? String(p.modify.minHoursBefore) : '',
+    );
+    setPolModifyMaxChanges(
+      p.modify?.maxChangesPerReservation !== undefined
+        ? String(p.modify.maxChangesPerReservation)
+        : '',
+    );
     setAmenityDrawer('edit');
   }
 
@@ -343,6 +433,41 @@ export default function BuildingConfigPage() {
         schedulePayload = Object.keys(perDay).length > 0 ? perDay : null;
       }
 
+      const policyPayload: AmenityReservationPolicy = {
+        schedule: {
+          ...(polStepMinutes !== '' ? { durationStepMinutes: Number(polStepMinutes) } : {}),
+          ...(polBufferMinutes !== '' ? { bufferMinutes: Number(polBufferMinutes) } : {}),
+        },
+        limits: {
+          ...(polMinDuration !== '' ? { minDurationMinutes: Number(polMinDuration) } : {}),
+          ...(polMinAdvanceMin !== '' ? { minAdvanceMinutes: Number(polMinAdvanceMin) } : {}),
+          ...(polMaxAdvanceDays !== '' ? { maxAdvanceDays: Number(polMaxAdvanceDays) } : {}),
+          ...(polMaxHoursDay !== '' ? { maxHoursPerDay: Number(polMaxHoursDay) } : {}),
+          ...(polMaxActiveFuture !== '' ? { maxActiveFuture: Number(polMaxActiveFuture) } : {}),
+          ...(polScope !== 'UNIT' ? { scope: polScope } : {}),
+          ...(polPoolKey.trim() ? { quotaPoolKey: polPoolKey.trim().toUpperCase() } : {}),
+          ...(polExemptArrears ? { exemptFromArrears: true } : {}),
+        },
+        pricing: {
+          ...(polPricingModel ? { model: polPricingModel } : {}),
+          ...(polUnitAmountUsd !== '' ? { unitAmountCents: dollarsToCents(polUnitAmountUsd) } : {}),
+          ...(polPaymentMode ? { paymentMode: polPaymentMode } : {}),
+          ...(polDepositUsd !== '' ? { depositCents: dollarsToCents(polDepositUsd) } : {}),
+        },
+        cancel: {
+          ...(polCancelMinH !== '' ? { minHoursBefore: Number(polCancelMinH) } : {}),
+          ...(polCancelFeeUsd !== '' ? { feeCents: dollarsToCents(polCancelFeeUsd) } : {}),
+        },
+        modify: {
+          ...(!polModifyEnabled ? { enabled: false } : {}),
+          ...(polModifyMinH !== '' ? { minHoursBefore: Number(polModifyMinH) } : {}),
+          ...(polModifyMaxChanges !== '' ? { maxChangesPerReservation: Number(polModifyMaxChanges) } : {}),
+        },
+      };
+      const hasAnyPolicyOverride = Object.values(policyPayload).some(
+        (sec) => sec && Object.keys(sec).length > 0,
+      );
+
       await catalogApi.upsertAmenity(token, tenantId, {
         code: amCode.trim().toUpperCase(),
         name: amName.trim(),
@@ -356,6 +481,7 @@ export default function BuildingConfigPage() {
         requiresDeposit: amRequiresDeposit,
         cleaningFeeCents: dollarsToCents(amCleaningDollars),
         hasReader: amHasReader,
+        reservationPolicy: hasAnyPolicyOverride ? policyPayload : null,
       });
       setAmenityDrawer('none');
       setFeedback({ type: 'ok', text: `Área comunal "${amName}" guardada.` });
@@ -473,6 +599,60 @@ export default function BuildingConfigPage() {
     }
   }
 
+  async function handleSaveHoliday(e: FormEvent) {
+    e.preventDefault();
+    if (!tenantId || !canEdit) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await catalogApi.upsertHoliday(token, tenantId, {
+        date: holDate,
+        name: holName.trim(),
+        closed: holClosed,
+      });
+      setHolidayDrawer(false);
+      setHolDate('');
+      setHolName('');
+      setHolClosed(true);
+      setFeedback({ type: 'ok', text: 'Feriado guardado.' });
+      await reloadLists();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al guardar feriado.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteHoliday(id: string) {
+    if (!tenantId || !canEdit) return;
+    setFeedback(null);
+    try {
+      await catalogApi.deleteHoliday(token, tenantId, id);
+      setFeedback({ type: 'ok', text: 'Feriado eliminado.' });
+      await reloadLists();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al eliminar feriado.' });
+    }
+  }
+
+  async function handleExportAddendum() {
+    if (!tenantId) return;
+    setFeedback(null);
+    try {
+      const summary = await catalogApi.getPolicySummary(token, tenantId);
+      const blob = new Blob([summary.markdown], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `addendum-politicas-${summary.buildingName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFeedback({ type: 'ok', text: 'Addendum de políticas exportado en Markdown.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'No se pudo generar el addendum.' });
+    }
+  }
+
   async function toggleAccess(
     amenityId: string,
     occupancyRole: AccessRuleDto['occupancyRole'],
@@ -507,20 +687,29 @@ export default function BuildingConfigPage() {
         description="Define alícuota por m², áreas comunales, matriz de acceso por rol, tipologías, combos de limpieza y parqueaderos."
         icon={SlidersHorizontal}
         actions={
-          canEdit &&
-          (tab === 'amenities' ? (
-            <button type="button" className="h-btn-dark" onClick={openCreateAmenity}>
-              <Plus size={15} /> Nueva área comunal
+          <>
+            <button type="button" className="h-btn-outline" onClick={() => void handleExportAddendum()}>
+              <Download size={14} /> Addendum del manual
             </button>
-          ) : tab === 'unitTypes' ? (
-            <button type="button" className="h-btn-dark" onClick={openCreateUnitType}>
-              <Plus size={15} /> Nueva tipología
-            </button>
-          ) : tab === 'combos' ? (
-            <button type="button" className="h-btn-dark" onClick={() => setComboDrawer(true)}>
-              <Plus size={15} /> Nuevo combo
-            </button>
-          ) : null)
+            {canEdit &&
+              (tab === 'amenities' ? (
+                <button type="button" className="h-btn-dark" onClick={openCreateAmenity}>
+                  <Plus size={15} /> Nueva área comunal
+                </button>
+              ) : tab === 'unitTypes' ? (
+                <button type="button" className="h-btn-dark" onClick={openCreateUnitType}>
+                  <Plus size={15} /> Nueva tipología
+                </button>
+              ) : tab === 'combos' ? (
+                <button type="button" className="h-btn-dark" onClick={() => setComboDrawer(true)}>
+                  <Plus size={15} /> Nuevo combo
+                </button>
+              ) : tab === 'holidays' ? (
+                <button type="button" className="h-btn-dark" onClick={() => setHolidayDrawer(true)}>
+                  <Plus size={15} /> Nuevo feriado
+                </button>
+              ) : null)}
+          </>
         }
       />
 
@@ -534,6 +723,7 @@ export default function BuildingConfigPage() {
           { key: 'unitTypes', label: `Tipologías (${unitTypes.length})` },
           { key: 'combos', label: `Combos (${combos.length})` },
           { key: 'parking', label: 'Parqueaderos' },
+          { key: 'holidays', label: `Feriados (${holidays.length})` },
         ]}
       />
 
@@ -656,6 +846,17 @@ export default function BuildingConfigPage() {
             />
             <span>
               <strong>Confirmar reservas con limpieza de inmediato (cuenta por pagar)</strong> — emite el QR al reservar y registra la limpieza como saldo pendiente de la unidad (ADR-0008). Si está desactivado, la reserva espera aprobación del comprobante antes de confirmarse.
+            </span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px' }}>
+            <input
+              type="checkbox"
+              disabled={!canEdit}
+              checked={demoteOwner}
+              onChange={(e) => setDemoteOwner(e.target.checked)}
+            />
+            <span>
+              <strong>Restringir áreas al propietario cuando existe arrendatario fijo activo</strong> — el propietario pasa automáticamente al rol «Arrendador» mientras la unidad tenga un contrato de arriendo vigente.
             </span>
           </label>
           {canEdit && (
@@ -885,6 +1086,32 @@ export default function BuildingConfigPage() {
         </form>
       )}
 
+      {ready && tab === 'holidays' && (
+        <div style={{ display: 'grid', gap: '10px' }}>
+          {holidays.length === 0 ? (
+            <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
+              No hay feriados registrados. Agrega fechas cerradas para bloquear reservas automáticamente en días festivos.
+            </div>
+          ) : (
+            holidays.map((h) => (
+              <div key={h.id} className="h-panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 18px' }}>
+                <div>
+                  <strong style={{ fontSize: '14px' }}>{h.name}</strong>
+                  <div style={{ fontSize: '12px', color: 'var(--muted-foreground)' }}>
+                    {h.date} · {h.closed ? 'Áreas cerradas' : 'Abierto con horario habitual'}
+                  </div>
+                </div>
+                {canEdit && (
+                  <button type="button" className="h-btn-danger h-btn-sm" onClick={() => void handleDeleteHoliday(h.id)}>
+                    <Trash2 size={12} /> Eliminar
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       <HabitatDrawer
         open={amenityDrawer !== 'none'}
         title={amenityDrawer === 'create' ? 'Nueva área comunal' : `Editar ${amName}`}
@@ -1063,6 +1290,122 @@ export default function BuildingConfigPage() {
             </label>
           </div>
 
+          <details style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
+              Políticas avanzadas del área (opcional — vacío hereda del edificio)
+            </summary>
+            <div style={{ display: 'grid', gap: '12px', marginTop: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <label className="h-field">
+                  Duración mínima (min)
+                  <input type="number" min="1" value={polMinDuration} onChange={(e) => setPolMinDuration(e.target.value)} placeholder="ej. 30" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Incremento / paso (min)
+                  <input type="number" min="5" value={polStepMinutes} onChange={(e) => setPolStepMinutes(e.target.value)} placeholder="ej. 30" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Buffer rotación (min)
+                  <input type="number" min="0" value={polBufferMinutes} onChange={(e) => setPolBufferMinutes(e.target.value)} placeholder="ej. 30" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Anticipación mín. (min)
+                  <input type="number" min="0" value={polMinAdvanceMin} onChange={(e) => setPolMinAdvanceMin(e.target.value)} placeholder="hereda" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Horizonte máx. (días)
+                  <input type="number" min="1" value={polMaxAdvanceDays} onChange={(e) => setPolMaxAdvanceDays(e.target.value)} placeholder="sin tope" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Tope horas por día
+                  <input type="number" step="0.5" min="0.5" value={polMaxHoursDay} onChange={(e) => setPolMaxHoursDay(e.target.value)} placeholder="sin tope" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Máx. reservas futuras
+                  <input type="number" min="1" value={polMaxActiveFuture} onChange={(e) => setPolMaxActiveFuture(e.target.value)} placeholder="sin tope" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Pool de cupo compartido
+                  <input value={polPoolKey} onChange={(e) => setPolPoolKey(e.target.value)} placeholder="ej. HIDROMASAJE" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Alcance de límites
+                  <SearchableSelect
+                    value={polScope}
+                    onChange={(v) => setPolScope(v as 'UNIT' | 'PERSON')}
+                    searchPlaceholder="Alcance..."
+                    options={[
+                      { value: 'UNIT', label: 'Por unidad' },
+                      { value: 'PERSON', label: 'Por persona' },
+                    ]}
+                  />
+                </label>
+                <label className="h-field">
+                  Modelo de tarifa
+                  <SearchableSelect
+                    value={polPricingModel}
+                    onChange={(v) => setPolPricingModel(v as typeof polPricingModel)}
+                    searchPlaceholder="Modelo..."
+                    options={[
+                      { value: '', label: 'Heredar / limpieza fija' },
+                      { value: 'FREE', label: 'Gratis' },
+                      { value: 'FLAT', label: 'Tarifa fija por evento' },
+                      { value: 'HOURLY', label: 'Por hora' },
+                      { value: 'PER_SLOT', label: 'Por turno' },
+                      { value: 'PER_ATTENDEE', label: 'Por asistente' },
+                    ]}
+                  />
+                </label>
+                <label className="h-field">
+                  Tarifa unitaria (USD)
+                  <input type="number" step="0.01" min="0" value={polUnitAmountUsd} onChange={(e) => setPolUnitAmountUsd(e.target.value)} placeholder="0.00" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Modo de confirmación
+                  <SearchableSelect
+                    value={polPaymentMode}
+                    onChange={(v) => setPolPaymentMode(v as typeof polPaymentMode)}
+                    searchPlaceholder="Modo..."
+                    options={[
+                      { value: '', label: 'Heredar del edificio' },
+                      { value: 'PREPAID', label: 'Pago previo obligatorio' },
+                      { value: 'POSTPAID_LEDGER', label: 'Confirmar y cargar a cuenta' },
+                      { value: 'APPROVAL_REQUIRED', label: 'Requiere aprobación admin' },
+                    ]}
+                  />
+                </label>
+                <label className="h-field">
+                  Garantía del área (USD)
+                  <input type="number" step="0.01" min="0" value={polDepositUsd} onChange={(e) => setPolDepositUsd(e.target.value)} placeholder="hereda" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Ventana cancelación (h)
+                  <input type="number" min="0" value={polCancelMinH} onChange={(e) => setPolCancelMinH(e.target.value)} placeholder="hereda" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Cargo cancelación tardía (USD)
+                  <input type="number" step="0.01" min="0" value={polCancelFeeUsd} onChange={(e) => setPolCancelFeeUsd(e.target.value)} placeholder="0.00" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Ventana modificación (h)
+                  <input type="number" min="0" value={polModifyMinH} onChange={(e) => setPolModifyMinH(e.target.value)} placeholder="igual a cancelación" className="h-input" />
+                </label>
+                <label className="h-field">
+                  Máx. modificaciones
+                  <input type="number" min="0" value={polModifyMaxChanges} onChange={(e) => setPolModifyMaxChanges(e.target.value)} placeholder="1" className="h-input" />
+                </label>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
+                <input type="checkbox" checked={polExemptArrears} onChange={(e) => setPolExemptArrears(e.target.checked)} />
+                Eximir esta área de bloqueo por mora en alícuotas
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
+                <input type="checkbox" checked={polModifyEnabled} onChange={(e) => setPolModifyEnabled(e.target.checked)} />
+                Permitir a residentes modificar reservas de esta área
+              </label>
+            </div>
+          </details>
+
           <div className="h-drawer-footer">
             <button type="button" className="h-btn-outline" onClick={() => setAmenityDrawer('none')}>
               Cancelar
@@ -1166,6 +1509,36 @@ export default function BuildingConfigPage() {
             </button>
             <button type="submit" disabled={busy || (!editingCombo && comboAmenityIds.length < 2)} className="h-btn-dark">
               {busy ? 'Guardando...' : editingCombo ? 'Guardar tarifa' : 'Crear combo'}
+            </button>
+          </div>
+        </form>
+      </HabitatDrawer>
+      <HabitatDrawer
+        open={holidayDrawer}
+        title="Nuevo feriado / día especial"
+        subtitle="Bloquea reservas automáticamente en fechas festivas del edificio."
+        onClose={() => setHolidayDrawer(false)}
+        width={420}
+      >
+        <form onSubmit={handleSaveHoliday} style={{ display: 'grid', gap: '14px' }}>
+          <label className="h-field">
+            Fecha
+            <input type="date" required value={holDate} onChange={(e) => setHolDate(e.target.value)} className="h-input" />
+          </label>
+          <label className="h-field">
+            Nombre del feriado
+            <input required value={holName} onChange={(e) => setHolName(e.target.value)} placeholder="ej. Navidad / Año Nuevo" className="h-input" />
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+            <input type="checkbox" checked={holClosed} onChange={(e) => setHolClosed(e.target.checked)} />
+            Cerrar reservas de áreas comunales este día
+          </label>
+          <div className="h-drawer-footer">
+            <button type="button" className="h-btn-outline" onClick={() => setHolidayDrawer(false)}>
+              Cancelar
+            </button>
+            <button type="submit" disabled={busy} className="h-btn-dark">
+              {busy ? 'Guardando...' : 'Guardar feriado'}
             </button>
           </div>
         </form>

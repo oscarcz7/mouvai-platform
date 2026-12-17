@@ -5,7 +5,7 @@ import { reservationLedgerRef } from './arrears.js';
 type Tx = Prisma.TransactionClient;
 type Charge = { type?: unknown; amountCents?: unknown };
 
-export function chargeCents(charges: unknown, type: 'CLEANING' | 'EXTRA_GUEST'): number {
+export function chargeCents(charges: unknown, type: 'CLEANING' | 'EXTRA_GUEST' | 'RENTAL_FEE'): number {
   if (!Array.isArray(charges)) return 0;
   return (charges as Charge[]).reduce(
     (sum, c) => (c.type === type && typeof c.amountCents === 'number' ? sum + c.amountCents : sum),
@@ -121,4 +121,71 @@ export async function reverseUnpaidCleaningCharge(
     },
   });
   return outstanding;
+}
+
+/**
+ * Spec 006b: Syncs flexible RENTAL_FEE charges on create/update/cancel.
+ * When `allowDecrease` is false (`priceDecreasePolicy === 'NO_REFUND'`), price drops do not credit back.
+ */
+export async function syncRentalFeeCharge(
+  tx: Tx,
+  params: {
+    tenantId: string;
+    unitId: string;
+    reservationId: string;
+    targetCents: number;
+    allowDecrease?: boolean;
+    now: Date;
+  },
+): Promise<number> {
+  const reference = reservationLedgerRef(params.reservationId);
+  const posted = await tx.ledgerEntry.aggregate({
+    where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'RENTAL_FEE' },
+    _sum: { amountCents: true },
+  });
+  const current = posted._sum.amountCents ?? 0;
+  const delta = params.targetCents - current;
+  if (delta === 0) return 0;
+  if (delta < 0 && params.allowDecrease === false) return 0;
+  await tx.ledgerEntry.create({
+    data: {
+      id: generateUuidV7(params.now.getTime()),
+      tenantId: params.tenantId,
+      unitId: params.unitId,
+      type: 'RENTAL_FEE',
+      amountCents: delta,
+      description:
+        delta > 0
+          ? 'Tarifa de uso de área comunal (reserva)'
+          : 'Ajuste/crédito de tarifa de uso (reserva modificada o cancelada)',
+      reference,
+    },
+  });
+  return delta;
+}
+
+/** Spec 006b: Posts a late cancellation fee to the unit account (idempotent per reservation). */
+export async function postCancellationFeeCharge(
+  tx: Tx,
+  params: { tenantId: string; unitId: string; reservationId: string; feeCents: number; now: Date },
+): Promise<number> {
+  if (params.feeCents <= 0) return 0;
+  const reference = reservationLedgerRef(params.reservationId);
+  const existing = await tx.ledgerEntry.findFirst({
+    where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'CANCELLATION_FEE' },
+    select: { id: true },
+  });
+  if (existing) return 0;
+  await tx.ledgerEntry.create({
+    data: {
+      id: generateUuidV7(params.now.getTime()),
+      tenantId: params.tenantId,
+      unitId: params.unitId,
+      type: 'CANCELLATION_FEE',
+      amountCents: params.feeCents,
+      description: 'Cargo por cancelación tardía de reserva',
+      reference,
+    },
+  });
+  return params.feeCents;
 }

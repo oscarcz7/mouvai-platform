@@ -29,6 +29,7 @@ export function resolveEffectiveRole(
   personId: string,
   unitOccupancies: OccupancyRecord[],
   at: Date,
+  options?: { readonly demoteOwnerWithLongTermTenant?: boolean },
 ): OccupancyRole | null {
   const activeUnitOccupancies = unitOccupancies.filter((o) => isOccupancyActiveAt(o, at));
   const personActive = activeUnitOccupancies.filter((o) => o.personId === personId);
@@ -36,9 +37,9 @@ export function resolveEffectiveRole(
     return null;
   }
 
-  const hasActiveLongTermTenant = activeUnitOccupancies.some(
-    (o) => o.role === 'LONG_TERM_TENANT',
-  );
+  const demoteOwner = options?.demoteOwnerWithLongTermTenant ?? true;
+  const hasActiveLongTermTenant =
+    demoteOwner && activeUnitOccupancies.some((o) => o.role === 'LONG_TERM_TENANT');
 
   // Prefer explicit non-owner active roles (e.g. LONG_TERM_TENANT, AIRBNB_GUEST)
   const primary = personActive[0]!;

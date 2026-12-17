@@ -214,7 +214,10 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
   async function run(name: string, input: unknown): Promise<string> {
     if (reservationToolNames.has(name)) {
       const out = await reservationTools.run(name, input);
-      if ((name === 'propose_booking' || name === 'propose_cancellation') && out.startsWith('Propuesta')) {
+      if (
+        (name === 'propose_booking' || name === 'propose_cancellation' || name === 'propose_modification') &&
+        out.startsWith('Propuesta')
+      ) {
         replyButtons = CONFIRM_CANCEL_BUTTONS;
       }
       return out;

@@ -1,0 +1,23 @@
+# Plan técnico · 006b-politicas-reserva
+
+- **`packages/domain`:**
+  - Tipos `AmenityReservationPolicy` y `ResolvedAmenityPolicy`.
+  - Nuevos códigos y mensajes de rechazo (`DURATION_BELOW_MINIMUM`, `INVALID_DURATION_STEP`, `INVALID_TIME_SLOT`, `ADVANCE_HORIZON_EXCEEDED`, `DAILY_HOURS_LIMIT_REACHED`, `MAX_ACTIVE_RESERVATIONS_REACHED`, `MODIFICATION_DISABLED`, `MODIFICATION_TOO_LATE`, `MODIFICATION_LIMIT_REACHED`).
+  - `resolveEffectiveRole` parametrizable vía `{ demoteOwnerWithLongTermTenant?: boolean }`.
+- **`packages/rules`:**
+  - `resolveAmenityPolicy(tenantSettings, amenity)` con herencia edificio → área y compatibilidad 100 % con campos legacy.
+  - Ampliación de `evaluateReservation` (duración mín/máx, pasos, turnos fijos, buffer, horarios partidos, cruce de medianoche, horizonte máximo, alcance `UNIT|PERSON`, múltiples frecuencias, tope de horas/día, tope de reservas futuras, pools compartidos, exención de mora, exclusión mutua entre áreas, aforo de combo, modelos de tarifa `FREE|FLAT|HOURLY|PER_SLOT|PER_ATTENDEE`, `paymentMode` incl. `APPROVAL_REQUIRED`, garantía y cupo de invitados por área).
+  - Funciones puras `evaluateCancellation` y `evaluateModification` + pruebas unitarias completas.
+- **Prisma + migración `20261217000000_per_area_reservation_policies`:**
+  - `TenantSettings`: `default_reservation_policy`, `demote_owner_with_long_term_tenant`.
+  - `Amenity`: `reservation_policy`, `mutually_exclusive_amenity_ids`.
+  - `CleaningCombo`: `capacity_override`.
+  - `Reservation`: `change_count`; enum `ReservationStatus += PENDING_APPROVAL`; enum `LedgerEntryType += RENTAL_FEE, CANCELLATION_FEE`.
+  - Tabla `tenant_holidays` con `tenant_id` y RLS forzado.
+- **Backend API (`apps/api`):**
+  - `catalog` + `tenants`: persistencia, `importConfig`, `cloneTenant`, CRUD de feriados `/catalog/holidays` y `GET /catalog/policy-summary` (addendum automático).
+  - `reservations` + `billing`: `evaluateCancellation` con cargo y condonación (`waiveFee` + `waiveReason`), `evaluateModification` con `changeCount` y recálculo de diferencias, `approve`/`reject` para `PENDING_APPROVAL`, bloqueo por feriados.
+  - `messaging`: `propose_modification` y `confirm_modification` en WhatsApp + contexto enriquecido con política efectiva.
+- **Dashboard (`apps/web`):**
+  - Editor visual de `reservationPolicy` en `/dashboard/config`, gestión de feriados, toggle `demoteOwnerWithLongTermTenant`, botón «Exportar addendum del manual».
+  - Aprobar/rechazar `PENDING_APPROVAL`, condonar cargo al cancelar y crear bloqueos administrativos en `/dashboard/reservations`.

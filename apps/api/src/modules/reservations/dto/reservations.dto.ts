@@ -5,6 +5,7 @@ import {
   ArrayNotEmpty,
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsInt,
   IsISO8601,
   IsNotEmpty,
@@ -124,6 +125,23 @@ export class CreateAdminBlockDto implements CreateAdminBlockInput {
 export class CancelReservationDto {
   // Emptiness (after trim) is enforced by the service (CANCELLATION_REASON_REQUIRED).
   @IsString()
+  @MaxLength(500)
+  reason!: string;
+
+  /** Spec 006b: ADMIN/SUPERADMIN may waive late cancellation fee with a mandatory reason. */
+  @IsOptional()
+  @IsBoolean()
+  waiveFee?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  waiveReason?: string;
+}
+
+export class RejectReservationDto {
+  @IsString()
+  @IsNotEmpty()
   @MaxLength(500)
   reason!: string;
 }

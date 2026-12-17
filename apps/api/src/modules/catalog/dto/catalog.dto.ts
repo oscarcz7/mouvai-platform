@@ -20,7 +20,7 @@ import {
   ValidateNested,
   type ValidationOptions,
 } from 'class-validator';
-import { type OccupancyRole } from '@noah/domain';
+import { type AmenityReservationPolicy, type OccupancyRole } from '@noah/domain';
 import { type AmenityFrequency, type AmenitySchedule } from '../catalog.validation.js';
 import { type UpsertAmenityInput, type UpsertSettingsInput } from '../catalog.service.js';
 
@@ -59,14 +59,15 @@ export function IsScheduleShape(options?: ValidationOptions): PropertyDecorator 
           if (typeof value !== 'object' || Array.isArray(value)) return false;
           const entries = Object.entries(value as Record<string, unknown>);
           if (entries.length > 14) return false;
-          return entries.every(
-            ([, w]) =>
-              typeof w === 'object' &&
-              w !== null &&
-              !Array.isArray(w) &&
-              Object.keys(w).every((k) => k === 'open' || k === 'close') &&
-              typeof (w as Record<string, unknown>)['open'] === 'string' &&
-              typeof (w as Record<string, unknown>)['close'] === 'string',
+          const isWindow = (w: unknown) =>
+            typeof w === 'object' &&
+            w !== null &&
+            !Array.isArray(w) &&
+            Object.keys(w).every((k) => k === 'open' || k === 'close') &&
+            typeof (w as Record<string, unknown>)['open'] === 'string' &&
+            typeof (w as Record<string, unknown>)['close'] === 'string';
+          return entries.every(([, w]) =>
+            Array.isArray(w) ? w.length > 0 && w.length <= 6 && w.every(isWindow) : isWindow(w),
           );
         },
         defaultMessage: () => '$property debe ser un objeto { día: { open: "HH:MM", close: "HH:MM" } }',
@@ -139,6 +140,15 @@ export class UpsertSettingsDto implements UpsertSettingsInput {
   @IsOptionalNotNull()
   @IsBoolean()
   confirmWithCleaningCharge?: boolean;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
+  demoteOwnerWithLongTermTenant?: boolean;
+
+  /** Building-level default reservation policy inherited by amenities. */
+  @IsOptional()
+  @IsObject()
+  defaultReservationPolicy?: AmenityReservationPolicy | null;
 
   /** null clears the policy. */
   @IsOptional()
@@ -227,6 +237,19 @@ export class UpsertAmenityDto implements UpsertAmenityInput {
 
   @IsBoolean()
   hasReader!: boolean;
+
+  /** Spec 006b: per-area structured policy overriding building defaults. */
+  @IsOptional()
+  @IsObject()
+  reservationPolicy?: AmenityReservationPolicy | null;
+
+  /** Spec 006b: other amenity UUIDs mutually exclusive with this one. */
+  @IsOptionalNotNull()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(30)
+  @Matches(UUID_RE, { each: true, message: 'mutuallyExclusiveAmenityIds debe contener UUIDs' })
+  mutuallyExclusiveAmenityIds?: string[];
 }
 
 export class SetAccessRuleDto {
@@ -251,12 +274,40 @@ export class CreateCleaningComboDto {
   @IsInt()
   @Min(1)
   feeCents!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  capacityOverride?: number | null;
 }
 
 export class UpdateCleaningComboDto {
   @IsInt()
   @Min(1)
   feeCents!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  capacityOverride?: number | null;
+}
+
+export class UpsertHolidayDto {
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date debe tener formato YYYY-MM-DD' })
+  date!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name!: string;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
+  closed?: boolean;
+
+  @IsOptional()
+  customHours?: { open: string; close: string } | Array<{ open: string; close: string }> | null;
 }
 
 export class UpsertParkingDto {

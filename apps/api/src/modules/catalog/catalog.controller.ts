@@ -19,6 +19,7 @@ import {
   SetAccessRuleDto,
   UpdateCleaningComboDto,
   UpsertAmenityDto,
+  UpsertHolidayDto,
   UpsertParkingDto,
   UpsertSettingsDto,
   UpsertUnitTypeDto,
@@ -142,5 +143,32 @@ export class CatalogController {
     @Body() body: UpsertParkingDto,
   ) {
     return this.catalogService.upsertParkingConfig(requireTenant(ctx), body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD')
+  @Get('holidays')
+  listHolidays(@CurrentTenant() ctx?: TenantContext) {
+    return this.catalogService.listHolidays(requireTenant(ctx));
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Post('holidays')
+  upsertHoliday(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Body() body: UpsertHolidayDto,
+  ) {
+    return this.catalogService.upsertHoliday(requireTenant(ctx), body);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Delete('holidays/:id')
+  deleteHoliday(@CurrentTenant() ctx: TenantContext | undefined, @Param('id', ParseIdPipe) id: string) {
+    return this.catalogService.deleteHoliday(requireTenant(ctx), id);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD')
+  @Get('policy-summary')
+  getPolicySummary(@CurrentTenant() ctx?: TenantContext) {
+    return this.catalogService.getPolicySummary(requireTenant(ctx));
   }
 }

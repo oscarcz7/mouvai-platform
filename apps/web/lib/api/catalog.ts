@@ -1,3 +1,4 @@
+import { type AmenityReservationPolicy, type ResolvedAmenityPolicy } from '@noah/domain';
 import { fetchWithSession } from './session';
 
 export interface CancellationPolicyDto {
@@ -21,6 +22,9 @@ export interface TenantSettingsDto {
   monthlyFeeDueDay: number;
   /** ADR-0008: when true, cleaning-fee bookings confirm immediately and post a payable balance. */
   confirmWithCleaningCharge?: boolean;
+  /** Spec 006b: when true, active LONG_TERM_TENANT demotes OWNER_RESIDENT -> OWNER_LANDLORD. */
+  demoteOwnerWithLongTermTenant?: boolean;
+  defaultReservationPolicy?: AmenityReservationPolicy | null;
   cancellationPolicy?: CancellationPolicyDto | null;
 }
 
@@ -63,6 +67,8 @@ export interface AmenityDto {
   requiresDeposit: boolean;
   cleaningFeeCents: number;
   hasReader: boolean;
+  reservationPolicy?: AmenityReservationPolicy | null;
+  mutuallyExclusiveAmenityIds?: string[];
   accessRules: AccessRuleDto[];
 }
 
@@ -79,6 +85,8 @@ export interface UpsertAmenityPayload {
   requiresDeposit: boolean;
   cleaningFeeCents: number;
   hasReader: boolean;
+  reservationPolicy?: AmenityReservationPolicy | null;
+  mutuallyExclusiveAmenityIds?: string[];
 }
 
 export interface CleaningComboDto {
@@ -86,6 +94,22 @@ export interface CleaningComboDto {
   comboKey: string;
   amenityIds: string[];
   feeCents: number;
+  capacityOverride?: number | null;
+}
+
+export interface TenantHolidayDto {
+  id: string;
+  date: string;
+  name: string;
+  closed: boolean;
+  customHours?: { open: string; close: string } | Array<{ open: string; close: string }> | null;
+}
+
+export interface PolicySummaryDto {
+  buildingName: string;
+  timezone: string;
+  markdown: string;
+  amenities: Array<{ amenityId: string; code: string; name: string; policy: ResolvedAmenityPolicy }>;
 }
 
 export interface ParkingConfigDto {
@@ -163,4 +187,15 @@ export const catalogApi = {
       alertMarginMinutes?: number;
     },
   ) => catalogFetch<ParkingConfigDto>('/catalog/parking', token, tenantId, { method: 'PUT', body }),
+  listHolidays: (token: string, tenantId: string) =>
+    catalogFetch<TenantHolidayDto[]>('/catalog/holidays', token, tenantId),
+  upsertHoliday: (
+    token: string,
+    tenantId: string,
+    body: { date: string; name: string; closed?: boolean },
+  ) => catalogFetch<TenantHolidayDto>('/catalog/holidays', token, tenantId, { method: 'POST', body }),
+  deleteHoliday: (token: string, tenantId: string, id: string) =>
+    catalogFetch<{ deleted: boolean }>(`/catalog/holidays/${id}`, token, tenantId, { method: 'DELETE' }),
+  getPolicySummary: (token: string, tenantId: string) =>
+    catalogFetch<PolicySummaryDto>('/catalog/policy-summary', token, tenantId),
 };
