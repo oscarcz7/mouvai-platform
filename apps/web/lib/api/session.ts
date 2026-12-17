@@ -1,4 +1,5 @@
-const API_URL = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000';
+export const API_BASE_URL = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000';
+const API_URL = API_BASE_URL;
 export const ACCESS_TOKEN_KEY = 'noah_access_token';
 
 const DEFINITIVE_EXPIRED_CODES = new Set([

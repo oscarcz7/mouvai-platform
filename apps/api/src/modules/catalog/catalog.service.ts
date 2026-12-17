@@ -38,6 +38,7 @@ export interface UpsertSettingsInput {
   confirmWithCleaningCharge?: boolean;
   demoteOwnerWithLongTermTenant?: boolean;
   defaultReservationPolicy?: AmenityReservationPolicy | Prisma.JsonValue | null;
+  botInstructions?: string | null;
   cancellationPolicy?: Record<string, unknown> | null;
 }
 
@@ -134,6 +135,9 @@ export class CatalogService {
                   ? (input.defaultReservationPolicy as unknown as Prisma.InputJsonValue)
                   : Prisma.JsonNull,
             }
+          : {}),
+        ...(input.botInstructions !== undefined
+          ? { botInstructions: input.botInstructions?.trim() || null }
           : {}),
         // null (explicit clear) and undefined both store JSON null; Prisma rejects a raw null here.
         cancellationPolicy:

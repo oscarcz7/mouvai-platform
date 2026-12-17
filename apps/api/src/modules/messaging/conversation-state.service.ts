@@ -149,4 +149,56 @@ export class ConversationStateService {
     const until = this.memoryHandoff.get(this.key(tenantId, waId));
     return Boolean(until && until > now.getTime());
   }
+
+  /** Spec 013: Lists active human-handoff chats for the building so staff can respond or resume bot. */
+  async listActiveHandoffs(
+    ctx: TenantContext,
+    now: Date = new Date(),
+  ): Promise<Array<{ waId: string; handoffUntil: string; personName: string | null }>> {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const states = await tx.waConversationState.findMany({
+        where: { tenantId: ctx.tenantId, handoffUntil: { gt: now } },
+        orderBy: { handoffUntil: 'asc' },
+        select: { waId: true, handoffUntil: true },
+      });
+      if (states.length === 0) return [];
+      const phones = states.map((s) => `+${s.waId}`);
+      const people = await tx.person.findMany({
+        where: { tenantId: ctx.tenantId, waPhone: { in: phones } },
+        select: { waPhone: true, fullName: true },
+      });
+      const nameByPhone = new Map(people.map((p) => [p.waPhone, p.fullName]));
+      return states.map((s) => ({
+        waId: s.waId,
+        handoffUntil: s.handoffUntil!.toISOString(),
+        personName: nameByPhone.get(`+${s.waId}`) ?? null,
+      }));
+    });
+  }
+
+  /** Spec 013: Clears human-handoff pause so the WhatsApp bot resumes responding immediately. */
+  async clearHandoff(ctx: TenantContext, waId: string): Promise<{ resumed: boolean }> {
+    const cleanWaId = waId.replace(/^\+/, '').trim();
+    this.memoryHandoff.delete(this.key(ctx.tenantId, cleanWaId));
+    return this.prisma.withTenant(ctx, async (tx) => {
+      await tx.waConversationState.updateMany({
+        where: { tenantId: ctx.tenantId, waId: cleanWaId },
+        data: { handoffUntil: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'WA_HANDOFF_RESUMED',
+          entity: 'WaConversationState',
+          entityId: generateUuidV7(),
+          channel: ctx.channel,
+          after: { waIdSuffix: cleanWaId.slice(-4) },
+        },
+      });
+      return { resumed: true };
+    });
+  }
 }

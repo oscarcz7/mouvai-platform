@@ -106,6 +106,7 @@ export default function BuildingConfigPage() {
   const [feeDueDay, setFeeDueDay] = useState('');
   const [confirmWithCleaning, setConfirmWithCleaning] = useState(false);
   const [demoteOwner, setDemoteOwner] = useState(true);
+  const [botInstructions, setBotInstructions] = useState('');
   const [cancelMinHours, setCancelMinHours] = useState('');
   const [cancelCleaning, setCancelCleaning] = useState<'NON_REFUNDABLE' | 'REFUNDABLE' | 'CREDIT'>('NON_REFUNDABLE');
 
@@ -187,6 +188,7 @@ export default function BuildingConfigPage() {
     setFeeDueDay(s?.monthlyFeeDueDay !== undefined ? String(s.monthlyFeeDueDay) : '');
     setConfirmWithCleaning(Boolean(s?.confirmWithCleaningCharge));
     setDemoteOwner(s?.demoteOwnerWithLongTermTenant !== false);
+    setBotInstructions(s?.botInstructions ?? '');
     setCancelMinHours(
       s?.cancellationPolicy?.minHoursBefore !== undefined ? String(s.cancellationPolicy.minHoursBefore) : '',
     );
@@ -260,6 +262,7 @@ export default function BuildingConfigPage() {
         monthlyFeeDueDay: Number(feeDueDay),
         confirmWithCleaningCharge: confirmWithCleaning,
         demoteOwnerWithLongTermTenant: demoteOwner,
+        botInstructions: botInstructions.trim() || null,
         cancellationPolicy:
           cancelMinHours === ''
             ? null
@@ -857,6 +860,21 @@ export default function BuildingConfigPage() {
             />
             <span>
               <strong>Restringir áreas al propietario cuando existe arrendatario fijo activo</strong> — el propietario pasa automáticamente al rol «Arrendador» mientras la unidad tenga un contrato de arriendo vigente.
+            </span>
+          </label>
+          <label className="h-field">
+            Instrucciones de tono / bienvenida del bot de WhatsApp (opcional)
+            <textarea
+              rows={3}
+              maxLength={1500}
+              disabled={!canEdit}
+              value={botInstructions}
+              onChange={(e) => setBotInstructions(e.target.value)}
+              placeholder="ej. Saluda como equipo de administración del edificio y recuerda que los sábados la garita atiende entregas hasta las 18:00."
+              className="h-input"
+            />
+            <span style={{ fontSize: '11px', color: 'var(--muted-foreground)', fontWeight: 400 }}>
+              Solo orienta el tono y saludo del asistente; nunca anula reglas de reserva, cobros ni confirmaciones (ADR-0003).
             </span>
           </label>
           {canEdit && (

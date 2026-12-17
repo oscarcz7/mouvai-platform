@@ -1,6 +1,6 @@
 # ADR-0009: Repositorio documental por edificio y onboarding asistido por IA
 
-- Estado: Propuesta
+- Estado: Aceptada
 - Fecha: 2026-12-16
 
 ## Contexto

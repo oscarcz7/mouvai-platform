@@ -25,6 +25,7 @@ export interface TenantSettingsDto {
   /** Spec 006b: when true, active LONG_TERM_TENANT demotes OWNER_RESIDENT -> OWNER_LANDLORD. */
   demoteOwnerWithLongTermTenant?: boolean;
   defaultReservationPolicy?: AmenityReservationPolicy | null;
+  botInstructions?: string | null;
   cancellationPolicy?: CancellationPolicyDto | null;
 }
 

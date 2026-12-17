@@ -8,6 +8,7 @@ import { createConversationAgent } from './claude-conversation-agent.js';
 import { CONVERSATION_AGENT } from './conversation-agent.js';
 import { ConversationContextService } from './conversation-context.service.js';
 import { ConversationStateService } from './conversation-state.service.js';
+import { HandoffsController } from './handoffs.controller.js';
 import { InboundReplyService } from './inbound-reply.service.js';
 import { InboundService } from './inbound.service.js';
 import { ManualSearchService } from './manual-search.service.js';
@@ -18,7 +19,7 @@ import { WHATSAPP_SENDER, WhatsAppClient } from './whatsapp-client.js';
 
 @Module({
   imports: [AccessModule, ReservationsModule, BillingModule, VisitsModule, IncidentsModule],
-  controllers: [MessagingController],
+  controllers: [MessagingController, HandoffsController],
   providers: [
     InboundService,
     InboundReplyService,

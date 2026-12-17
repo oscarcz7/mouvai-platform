@@ -158,6 +158,8 @@ model Tenant {
   waMessages      WaMessage[]
   waConversationStates WaConversationState[]
   manualChunks    TenantManualChunk[]
+  documents       TenantDocument[]
+  onboardingDrafts OnboardingDraft[]
   holidays        TenantHoliday[]
 
   @@map("tenants")
@@ -311,6 +313,8 @@ model TenantSettings {
   defaultReservationPolicy      Json?    @map("default_reservation_policy")
   /// Spec 006b: When true, an active LONG_TERM_TENANT automatically demotes OWNER_RESIDENT -> OWNER_LANDLORD.
   demoteOwnerWithLongTermTenant Boolean  @default(true) @map("demote_owner_with_long_term_tenant")
+  /// Spec 013: Optional building-specific tone/greeting notes for WhatsApp bot (bounded, secondary to guardrails).
+  botInstructions               String?  @map("bot_instructions")
   createdAt                     DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -875,17 +879,89 @@ model WaConversationState {
 model TenantManualChunk {
   id           String   @id @db.Uuid
   tenantId     String   @map("tenant_id") @db.Uuid
+  documentId   String?  @map("document_id") @db.Uuid
   documentName String   @map("document_name")
   sectionTitle String   @map("section_title")
   chunkIndex   Int      @map("chunk_index")
   content      String
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  document TenantDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, documentName, chunkIndex])
   @@index([tenantId])
+  @@index([tenantId, documentId])
   @@map("tenant_manual_chunks")
+}
+
+enum DocumentCategory {
+  MANUAL
+  BYLAWS
+  TARIFF
+  CIRCULAR
+  OTHER
+}
+
+enum DocumentStatus {
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum OnboardingDraftStatus {
+  EXTRACTING
+  READY_FOR_REVIEW
+  APPLIED
+  DISCARDED
+  FAILED
+}
+
+/// Building document repository (PDF/DOCX/MD/TXT) indexed into tenant_manual_chunks (RLS)
+model TenantDocument {
+  id            String           @id @db.Uuid
+  tenantId      String           @map("tenant_id") @db.Uuid
+  title         String
+  category      DocumentCategory @default(MANUAL)
+  fileName      String           @map("file_name")
+  mimeType      String           @map("mime_type")
+  sizeBytes     Int              @map("size_bytes")
+  contentBytes  Bytes?           @map("content_bytes")
+  extractedText String?          @map("extracted_text")
+  version       Int              @default(1)
+  status        DocumentStatus   @default(READY)
+  errorMessage  String?          @map("error_message")
+  enabledForBot Boolean          @default(true) @map("enabled_for_bot")
+  chunkCount    Int              @default(0) @map("chunk_count")
+  uploadedBy    String           @map("uploaded_by")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chunks TenantManualChunk[]
+
+  @@index([tenantId])
+  @@map("tenant_documents")
+}
+
+/// AI-extracted building configuration draft requiring human review/approval before applying (RLS)
+model OnboardingDraft {
+  id                String                @id @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  sourceDocumentIds String[]              @default([]) @map("source_document_ids") @db.Uuid
+  status            OnboardingDraftStatus @default(READY_FOR_REVIEW)
+  extractedConfig   Json                  @map("extracted_config")
+  missingDecisions  Json                  @map("missing_decisions")
+  errorMessage      String?               @map("error_message")
+  reviewedBy        String?               @map("reviewed_by")
+  appliedAt         DateTime?             @map("applied_at") @db.Timestamptz
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("onboarding_drafts")
 }
 
 /// Building holiday / special schedule overrides (RLS)

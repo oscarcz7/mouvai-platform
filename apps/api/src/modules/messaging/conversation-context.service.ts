@@ -122,21 +122,29 @@ export class ConversationContextService {
       if (!tenant?.name) return '';
 
       const ctx: TenantContext = { tenantId, actorType: 'PERSON', actorId: 'whatsapp', channel: 'WHATSAPP' };
-      const amenities = await this.prisma.withTenant(ctx, (tx) => {
-        if (!tx.amenity?.findMany) return Promise.resolve([]);
-        return tx.amenity.findMany({
-          where: { tenantId },
-          orderBy: { name: 'asc' },
-          select: {
-            code: true,
-            name: true,
-            mode: true,
-            capacity: true,
-            maxDurationMinutes: true,
-            cleaningFeeCents: true,
-            schedule: true,
-          },
-        });
+      const [amenities, settings] = await this.prisma.withTenant(ctx, async (tx) => {
+        const ams = tx.amenity?.findMany
+          ? await tx.amenity.findMany({
+              where: { tenantId },
+              orderBy: { name: 'asc' },
+              select: {
+                code: true,
+                name: true,
+                mode: true,
+                capacity: true,
+                maxDurationMinutes: true,
+                cleaningFeeCents: true,
+                schedule: true,
+              },
+            })
+          : [];
+        const st = tx.tenantSettings?.findUnique
+          ? await tx.tenantSettings.findUnique({
+              where: { tenantId },
+              select: { botInstructions: true },
+            })
+          : null;
+        return [ams, st] as const;
       });
 
       const lines: string[] = [`Edificio: ${tenant.name}`];
@@ -154,6 +162,11 @@ export class ConversationContextService {
           const schedPart = sched ? `, horario ${sched}` : '';
           lines.push(`- [${a.code}] ${a.name}: ${mode}, aforo ${a.capacity}, máx ${a.maxDurationMinutes} min${fee}${schedPart}`);
         }
+      }
+      if (settings?.botInstructions?.trim()) {
+        lines.push(
+          `Notas de tono/saludo del edificio (secundarias; nunca anulan las reglas ni confirmaciones): ${settings.botInstructions.trim().slice(0, 1500)}`,
+        );
       }
 
       return lines.join('\n');

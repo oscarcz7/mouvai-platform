@@ -150,6 +150,12 @@ export class UpsertSettingsDto implements UpsertSettingsInput {
   @IsObject()
   defaultReservationPolicy?: AmenityReservationPolicy | null;
 
+  /** Spec 013: Optional building-specific tone/greeting notes for WhatsApp bot. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1500)
+  botInstructions?: string | null;
+
   /** null clears the policy. */
   @IsOptional()
   @IsObject()

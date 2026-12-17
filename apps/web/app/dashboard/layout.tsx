@@ -10,6 +10,7 @@ import {
   CalendarDays,
   ChevronRight,
   Clock3,
+  FileText,
   LayoutDashboard,
   LogOut,
   PanelLeftClose,
@@ -54,6 +55,7 @@ function getNavForRole(role: StaffProfile['role']): NavItem[] {
       { href: '/dashboard/buildings', label: 'Edificios', shortLabel: 'Edificios', icon: Building2, roles: ['SUPERADMIN'], group: 'Plataforma' },
       { href: '/dashboard/users', label: 'Administradores', shortLabel: 'Admins', icon: UserCog, roles: ['SUPERADMIN'], group: 'Plataforma' },
       { href: '/dashboard/config', label: 'Configurador', shortLabel: 'Config', icon: SlidersHorizontal, roles: ['SUPERADMIN'], group: 'Edificio' },
+      { href: '/dashboard/documents', label: 'Documentos e IA', shortLabel: 'Docs IA', icon: FileText, roles: ['SUPERADMIN'], group: 'Edificio' },
       { href: '/dashboard/cadastre', label: 'Catastro', shortLabel: 'Catastro', icon: Users, roles: ['SUPERADMIN'], group: 'Edificio' },
     ];
   }
@@ -68,6 +70,7 @@ function getNavForRole(role: StaffProfile['role']): NavItem[] {
     { href: '/dashboard/billing', label: 'Finanzas', shortLabel: 'Finanzas', icon: Receipt, roles: ['ADMIN', 'ACCOUNTANT'], group: 'Administración' },
     { href: '/dashboard/audit', label: 'Informes', shortLabel: 'Informes', icon: Activity, roles: ['ADMIN', 'ACCOUNTANT'], group: 'Administración' },
     { href: '/dashboard/config', label: 'Configurador', shortLabel: 'Config', icon: SlidersHorizontal, roles: ['ADMIN'], group: 'Edificio' },
+    { href: '/dashboard/documents', label: 'Documentos e IA', shortLabel: 'Docs IA', icon: FileText, roles: ['ADMIN'], group: 'Edificio' },
     { href: '/dashboard/buildings', label: 'Mi Edificio', shortLabel: 'Edificio', icon: Building2, roles: ['ADMIN'], group: 'Edificio' },
     { href: '/dashboard/users', label: 'Equipo', shortLabel: 'Equipo', icon: UserCog, roles: ['ADMIN'], group: 'Edificio' },
   ];
