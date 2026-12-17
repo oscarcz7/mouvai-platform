@@ -333,6 +333,25 @@ export default function DocumentsAndOnboardingPage() {
     }
   }
 
+  async function handleDiscardDraft(draftId: string) {
+    if (!window.confirm('¿Descartar este borrador de onboarding?')) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/onboarding/drafts/${draftId}`, {
+        method: 'PATCH',
+        body: { status: 'DISCARDED' },
+      });
+      setFeedback({ type: 'ok', text: 'Borrador descartado.' });
+      if (selectedDraft?.id === draftId) setSelectedDraft(null);
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'No se pudo descartar el borrador.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleResumeHandoff(waId: string) {
     setBusy(true);
     setFeedback(null);
@@ -584,8 +603,16 @@ export default function DocumentsAndOnboardingPage() {
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
-                  {selectedDraft.status !== 'APPLIED' && (
+                  {selectedDraft.status !== 'APPLIED' && selectedDraft.status !== 'DISCARDED' && (
                     <>
+                      <button
+                        type="button"
+                        className="h-btn-outline"
+                        disabled={busy}
+                        onClick={() => void handleDiscardDraft(selectedDraft.id)}
+                      >
+                        Descartar
+                      </button>
                       <button type="button" className="h-btn-outline" disabled={busy} onClick={() => void handleSaveDraftEdits()}>
                         Guardar borrador
                       </button>

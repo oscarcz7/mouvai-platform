@@ -124,7 +124,6 @@ button {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.9px;
-  text-transform: lowercase;
 }
 
 .sidebar-toggle {
@@ -320,9 +319,12 @@ button {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -1px;
-  text-transform: lowercase;
   text-decoration: none;
   color: var(--foreground);
+}
+
+.brand.mobile-brand {
+  display: none;
 }
 
 .brand-period {

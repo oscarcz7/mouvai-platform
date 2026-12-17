@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { StatusBadge } from '@mouvai/ui';
+import { PLATFORM_NAME } from '../lib/brand';
 
 export default function HomePage() {
   return (
@@ -13,7 +14,12 @@ export default function HomePage() {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h1 style={{ margin: 0, fontSize: '20px' }}>Plataforma de Gestión Residencial</h1>
+          <div>
+            <div style={{ fontSize: '20px', fontWeight: 700, letterSpacing: '-0.8px', marginBottom: '4px' }}>
+              {PLATFORM_NAME}<span className="brand-period">.</span>
+            </div>
+            <h1 style={{ margin: 0, fontSize: '18px' }}>Plataforma de Gestión Residencial</h1>
+          </div>
           <StatusBadge status="OK" />
         </div>
         <p style={{ color: 'var(--color-text-muted)', fontSize: '14px', marginTop: '12px' }}>
