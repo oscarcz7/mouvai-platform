@@ -19,6 +19,14 @@ Este documento separa únicamente las preguntas que **no quedaron cerradas** tra
 11. **[P-16] Margen de entrada del QR:** ¿Cuántos minutos antes de la hora de inicio debe habilitarse el acceso? *(Provisional: 10 minutos).*
 12. **[P-17] Límite diario en Coworking, Gimnasio y Play Zone:** Cuando el Manual dice «todos los días», ¿es máximo **1 reserva al día** por unidad o pueden hacer varias el mismo día?
 13. **[P-18] Flujo de reservas Airbnb (§6):** El Manual actual indica que el anfitrión debe gestionar la reserva antes de entregar llaves al huésped. Con la nueva plataforma, ¿el huésped registrado por el anfitrión podrá reservar directamente por WhatsApp en sus 7 áreas permitidas, o solo el anfitrión podrá reservar por él?
+14. **[P-20] Alerta previa en parqueadero de visitas:** ¿Cuántos minutos antes de terminar el tiempo gratuito debe mostrarse alerta en garita? *(Provisional: 15 minutos).*
+15. **[P-21] Confirmación con cargo de limpieza (ADR-0008):** ¿Las áreas con limpieza se confirman con QR de inmediato dejando el cargo como cuenta por pagar de la unidad, o se vuelve al pago previo obligatorio? *(Provisional para piloto WhatsApp: confirmar con cargo).*
+16. **[P-23] Cargo por cancelación tardía por área:** ¿Cuál es el monto fijo por área al cancelar fuera de ventana? *(Provisional: USD 0 hasta definir por área; la administración puede condonar con motivo y auditoría).*
+17. **[P-24] Ventana de modificación:** ¿Con cuántas horas de anticipación sobre la hora original se permite modificar una reserva? *(Provisional: 24 horas, igual a cancelación).*
+18. **[P-25] Límite de modificaciones por reserva:** ¿Cuántas modificaciones se permiten por reserva? *(Provisional: 1).*
+19. **[P-27] Reservas diarias en GYM:** ¿Cuántas reservas máximas por día y por unidad se permiten en GYM (2, 3 o 4)? *(Provisional: 2 por día).*
+20. **[P-28] Duración mínima y máxima en GYM:** ¿Se confirma mínimo 30 minutos y máximo 120 minutos por reserva? *(Provisional: 30 min / 120 min).*
+21. **[P-29] Tope de horas diarias por área:** ¿Qué tope máximo de horas por día y por unidad aplica en cada área? *(Provisional: sin tope hasta definir por área).*
 
 ---
 
@@ -27,7 +35,10 @@ Este documento separa únicamente las preguntas que **no quedaron cerradas** tra
 1. **[P-11] Plazo para enviar comprobante de limpieza:** ¿Cuánto tiempo tiene el residente desde que solicita una reserva con limpieza para enviar la transferencia antes de liberar el espacio? *(Provisional: 4 horas).*
 2. **[P-12] Momento de cobro de invitados extra declarados (USD 5):** ¿Se pagan por adelantado antes de confirmar la reserva o se cargan a la cuenta corriente/alícuota mensual de la unidad? *(Provisional: a la cuenta de la unidad).*
 3. **[P-13] Comprobantes fuera de horario laboral:** Si un residente envía un comprobante de limpieza en la noche o fin de semana, ¿la reserva queda retenida «en revisión» hasta el siguiente día hábil?
-4. **[L-01] Comprobante tributario:** Los cobros de limpieza, invitados extra y exceso de parqueadero de visitas, ¿requieren factura electrónica del SRI o se manejan con comprobante de recaudación interno del condominio?
+4. **[P-19] Vencimiento de alícuota mensual:** ¿Qué día del mes vence la alícuota mensual? *(Provisional: día 10).*
+5. **[P-22] Almacenamiento de comprobantes (Admin / Técnico):** En la PoC las imágenes se guardan en base de datos (`payment_proof_files`). Confirmar transición a almacenamiento de objetos con URL firmada de corta duración para producción (constitución VIII).
+6. **[P-26] Modificación que reduce el precio:** Si una modificación reduce el monto de la reserva, ¿se genera crédito a favor de la unidad o no se devuelve la diferencia? *(Provisional: crédito a favor de la unidad).*
+7. **[L-01] Comprobante tributario:** Los cobros de limpieza, invitados extra y exceso de parqueadero de visitas, ¿requieren factura electrónica del SRI o se manejan con comprobante de recaudación interno del condominio?
 
 ---
 

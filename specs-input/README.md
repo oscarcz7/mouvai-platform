@@ -15,6 +15,9 @@ Cada archivo tiene dos bloques para copiar en Antigravity:
 | 004 | `004-catastro.md` | 1 | 003 |
 | 005 | `005-motor-reglas.md` | 1 | 003 (puede empezar en paralelo: es una librería pura) |
 | 006 | `006-reservas-calendario.md` | 1 | 004, 005 |
+| 012 | `012-paridad-configuracion-onboarding.md` | 1b | 003, 004, 006 |
+| 006b | `006b-politicas-reserva.md` | 1b | 006, 012 |
+| 013 | `013-repositorio-documentos-onboarding-ia.md` | 3b | 006b, 012 |
 
 Siguientes (se redactan cuando 001–003 estén en implementación): 007 estados de cuenta y garantías, 008 bandeja contable y comprobantes de recaudación, 009 consola de garita y visitas, 010 incidencias, 011 auditoría y reportes.
 

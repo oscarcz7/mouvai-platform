@@ -13,3 +13,5 @@ Plantilla: `0000-plantilla.md`.
 | 0005 | Un número de WhatsApp por edificio | Aceptada |
 | 0006 | Google Cloud con Cloud Run | Aceptada |
 | 0007 | Colas en PostgreSQL (pg-boss) para el piloto | Aceptada |
+| 0008 | Confirmar reservas con cargo de limpieza (configurable por edificio) | Aceptada (provisional) |
+| 0009 | Repositorio documental por edificio y onboarding asistido por IA | Propuesta |
