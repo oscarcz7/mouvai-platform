@@ -620,7 +620,7 @@ export class CadastreService {
     return this.prisma.withTenant(ctx, async (tx) => {
       const unitTypes = await tx.unitType.findMany({ where: { tenantId: ctx.tenantId } });
       const validCodes = new Set(unitTypes.map((ut) => ut.code));
-      const seenPhones = new Set<string>();
+      const seenPhoneOwner = new Map<string, string>();
 
       const results = rows.map((row, index) => {
         const errors: string[] = [];
@@ -629,15 +629,18 @@ export class CadastreService {
           errors.push(`Tipología desconocida: ${row.unitTypeCode}`);
         }
         if (!row.personFullName?.trim()) errors.push('Falta nombre de persona');
-        if (!row.nationalId?.trim() || row.nationalId.trim().length < 5) {
+        const cleanNatId = row.nationalId?.trim().toUpperCase() ?? '';
+        if (cleanNatId.length < 5) {
           errors.push('Cédula inválida');
         }
         try {
           const phone = normalizeEcuadorPhone(row.waPhone);
-          if (seenPhones.has(phone)) {
+          const previousOwner = seenPhoneOwner.get(phone);
+          // Allow the same person (same nationalId) across multiple units; reject conflicts between different people.
+          if (previousOwner && previousOwner !== cleanNatId) {
             errors.push(`Teléfono duplicado en el archivo: ${phone}`);
           }
-          seenPhones.add(phone);
+          if (cleanNatId) seenPhoneOwner.set(phone, cleanNatId);
         } catch {
           errors.push(`Teléfono inválido: ${row.waPhone}`);
         }

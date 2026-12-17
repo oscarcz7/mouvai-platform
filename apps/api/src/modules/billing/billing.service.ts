@@ -5,16 +5,18 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from '../access/access.service.js';
 import { assertReservationInTenant, assertUnitInTenant } from '../../common/prisma/tenant-refs.js';
 import { computeArrearsMonths, reservationLedgerRef } from './arrears.js';
-import { ensureCleaningCharge } from './reservation-ledger.js';
+import { chargeCents, ensureCleaningCharge, syncRentalFeeCharge } from './reservation-ledger.js';
 import { resolveMonthlyFeePeriod, summarizeMonthlyBalance } from './monthly-fees.js';
 import { monthKeyInZone, monthStartUtc, shiftMonthKey } from '../../common/time/zoned-time.js';
 
-/** Sum of CLEANING charges (amount due before confirmation). Falls back to total if unknown. */
+/** Sum of upfront charges (CLEANING + RENTAL_FEE) due before confirmation. Falls back to total if unknown. */
 function upfrontCentsFromCharges(charges: unknown, totalCents: number): number {
   if (!Array.isArray(charges)) return totalCents;
   return charges.reduce<number>((sum, c) => {
     const item = c as { type?: unknown; amountCents?: unknown };
-    return item.type === 'CLEANING' && typeof item.amountCents === 'number' ? sum + item.amountCents : sum;
+    return (item.type === 'CLEANING' || item.type === 'RENTAL_FEE') && typeof item.amountCents === 'number'
+      ? sum + item.amountCents
+      : sum;
   }, 0);
 }
 
@@ -480,7 +482,14 @@ export class BillingService {
           tenantId: ctx.tenantId,
           unitId: proof.unitId,
           reservationId: linkedReservation.id,
-          cleaningCents: upfrontCentsFromCharges(linkedReservation.charges, linkedReservation.totalCents),
+          cleaningCents: chargeCents(linkedReservation.charges, 'CLEANING'),
+          now,
+        });
+        await syncRentalFeeCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: proof.unitId,
+          reservationId: linkedReservation.id,
+          targetCents: chargeCents(linkedReservation.charges, 'RENTAL_FEE'),
           now,
         });
       }

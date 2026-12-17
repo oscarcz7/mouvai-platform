@@ -269,19 +269,30 @@ function Shell({ children }: { children: ReactNode }) {
               </label>
             )}
 
-            <button
-              className="profile"
-              type="button"
-              onClick={() => void logout()}
-              title="Haz clic para cerrar sesión"
-            >
+            <div className="profile" style={{ cursor: 'default' }}>
               <span className="avatar">{getInitials(me.fullName)}</span>
               <span className="profile-copy">
                 <b>{me.fullName}</b>
                 <small>{ROLE_LABELS[me.role]}</small>
               </span>
-              <LogOut size={14} style={{ color: 'var(--muted-foreground)' }} />
-            </button>
+              <button
+                type="button"
+                aria-label="Cerrar sesión"
+                title="Cerrar sesión"
+                onClick={() => void logout()}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--muted-foreground)',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <LogOut size={15} />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -301,6 +312,28 @@ function Shell({ children }: { children: ReactNode }) {
               </Link>
             );
           })}
+          <button
+            type="button"
+            onClick={() => void logout()}
+            aria-label="Cerrar sesión"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '7px 11px',
+              borderRadius: '999px',
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--muted-foreground)',
+              fontSize: '12px',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+              cursor: 'pointer',
+            }}
+          >
+            <LogOut size={15} />
+            <span>Salir</span>
+          </button>
         </nav>
 
         {/* Keying by tenantId guarantees a clean remount on building switch: zero stale forms or cross-building leakage */}

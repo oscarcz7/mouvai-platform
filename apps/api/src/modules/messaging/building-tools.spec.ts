@@ -242,4 +242,38 @@ describe('WhatsApp interactive payloads & sender', () => {
       },
     });
   });
+
+  it('downloadMedia sends GET requests without a body (undici-compatible)', async () => {
+    const seenInits: Array<Record<string, unknown>> = [];
+    const client = new WhatsAppClient('tok', async (url, init) => {
+      seenInits.push(init as unknown as Record<string, unknown>);
+      if (url.includes('/media-123')) {
+        return { ok: true, status: 200, json: async () => ({ url: 'https://cdn.example/f.jpg', mime_type: 'image/jpeg' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      } as never;
+    });
+
+    const media = await client.downloadMedia('media-123');
+    expect(media.mimeType).toBe('image/jpeg');
+    expect(media.data.length).toBe(3);
+    expect(seenInits).toHaveLength(2);
+    for (const init of seenInits) {
+      expect(init.method).toBe('GET');
+      expect(init.body).toBeUndefined();
+    }
+  });
+
+  it('splits oversized single paragraphs in chunkManualText so PDF/DOCX never collapse to 1 chunk', () => {
+    const bigParagraph = Array.from({ length: 700 }, (_, i) => `palabra${i}`).join(' ');
+    const chunks = chunkManualText(bigParagraph, 200);
+    expect(chunks.length).toBeGreaterThanOrEqual(4);
+    for (const c of chunks) {
+      expect(c.content.split(/\s+/).length).toBeLessThanOrEqual(200);
+    }
+  });
 });

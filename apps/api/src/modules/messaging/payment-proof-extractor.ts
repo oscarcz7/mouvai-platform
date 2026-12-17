@@ -84,6 +84,6 @@ export const UNCONFIGURED_EXTRACTOR: PaymentProofExtractor = {
 export function createPaymentProofExtractor(env: NodeJS.ProcessEnv): PaymentProofExtractor {
   const apiKey = env['ANTHROPIC_API_KEY'];
   if (!apiKey) return UNCONFIGURED_EXTRACTOR;
-  return new ClaudePaymentProofExtractor(new Anthropic({ apiKey }), env['WA_AGENT_MODEL'] || 'claude-sonnet-5-5');
+  return new ClaudePaymentProofExtractor(new Anthropic({ apiKey }), env['WA_AGENT_MODEL'] || 'claude-sonnet-4-5');
 }
 

@@ -7,8 +7,8 @@ import {
   PlaceholderConversationAgent,
 } from './conversation-agent.js';
 
-/** Default model for the building agent (Haiku 5.5 for low cost & fast WhatsApp replies; change with WA_AGENT_MODEL). */
-export const DEFAULT_AGENT_MODEL = 'claude-haiku-5-5';
+/** Default model for the building agent (Haiku 4.5 for low cost & fast WhatsApp replies; change with WA_AGENT_MODEL). */
+export const DEFAULT_AGENT_MODEL = 'claude-haiku-4-5';
 
 /** Upper bound for one WhatsApp reply; keeps answers short and cost predictable. */
 const MAX_REPLY_TOKENS = 550;

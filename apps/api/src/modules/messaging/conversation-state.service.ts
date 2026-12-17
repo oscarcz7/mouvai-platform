@@ -7,7 +7,7 @@ const DEFAULT_PENDING_TTL_MS = 15 * 60_000;
 const DEFAULT_HANDOFF_MS = 2 * 60 * 60_000; // 2 hours pause when staff takes over
 
 export interface PendingActionRecord {
-  kind: 'booking' | 'cancel_booking' | 'visit' | 'ticket';
+  kind: 'booking' | 'cancel_booking' | 'modify_booking' | 'visit' | 'ticket';
   proposedInTurn: string;
   payload: Record<string, unknown>;
 }

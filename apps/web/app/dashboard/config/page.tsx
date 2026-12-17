@@ -1281,7 +1281,11 @@ export default function BuildingConfigPage() {
                     </div>
                   </td>
                   <td>{a.capacity} pers.</td>
-                  <td>{a.maxDurationMinutes / 60} h</td>
+                  <td>
+                    {a.maxDurationMinutes % 60 === 0
+                      ? `${a.maxDurationMinutes / 60} h`
+                      : `${a.maxDurationMinutes} min`}
+                  </td>
                   <td>{summarizeSchedule(a.schedule)}</td>
                   <td>{a.frequency ? `${a.frequency.max}/${PERIOD_LABELS[a.frequency.period]}` : 'Libre'}</td>
                   <td>
@@ -1573,6 +1577,9 @@ export default function BuildingConfigPage() {
         width={640}
       >
         <form onSubmit={handleSaveAmenity} style={{ display: 'grid', gap: '16px' }}>
+          {feedback?.type === 'err' && (
+            <HabitatToast type="err" text={feedback.text} onClose={() => setFeedback(null)} />
+          )}
           <HabitatTabs
             active={amenityTab}
             onChange={setAmenityTab}

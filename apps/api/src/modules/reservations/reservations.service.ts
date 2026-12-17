@@ -124,7 +124,7 @@ export class ReservationsService {
       }),
       tx.ledgerEntry.findMany({
         where: { tenantId: ctx.tenantId, unitId: input.unitId },
-        select: { type: true, amountCents: true, dueDate: true },
+        select: { type: true, amountCents: true, dueDate: true, reference: true },
       }),
       tx.depositAccount.findUnique({
         where: { tenantId_unitId: { tenantId: ctx.tenantId, unitId: input.unitId } },
@@ -683,6 +683,13 @@ export class ReservationsService {
           422,
         );
       }
+      if (existing.endsAt.getTime() <= now.getTime()) {
+        throw new DomainError(
+          'RESERVATION_ALREADY_ENDED',
+          'No se puede aprobar una reserva cuyo horario ya finalizó.',
+          422,
+        );
+      }
       const updated = await tx.reservation.update({
         where: { id: reservationId },
         data: { status: 'CONFIRMED', holdExpiresAt: null },
@@ -909,19 +916,22 @@ export class ReservationsService {
         );
       }
 
-      // Recompute status: adding a paid cleaning area to a CONFIRMED booking must not skip C03,
-      // and removing the only cleaning charge from a pending booking confirms it.
+      // Recompute status: adding a paid cleaning/rental area or approval-required area
+      // to an active booking must not skip payment or approval rules.
       let nextStatus = existing.status;
       let nextHoldExpiresAt = existing.holdExpiresAt;
-      if (existing.status === 'CONFIRMED' && result.initialStatus === 'PENDING_PAYMENT') {
+      if (result.initialStatus === 'PENDING_APPROVAL' && existing.status !== 'PENDING_APPROVAL') {
+        nextStatus = 'PENDING_APPROVAL';
+        nextHoldExpiresAt = null;
+      } else if (existing.status === 'CONFIRMED' && result.initialStatus === 'PENDING_PAYMENT') {
         const paid = await tx.paymentProof.aggregate({
           where: { tenantId: ctx.tenantId, reservationId: existing.id, status: 'APPROVED' },
           _sum: { amountCents: true },
         });
-        const cleaningDue = result.charges
-          .filter((c) => c.type === 'CLEANING')
+        const upfrontDue = result.charges
+          .filter((c) => c.type === 'CLEANING' || c.type === 'RENTAL_FEE')
           .reduce((sum, c) => sum + c.amountCents, 0);
-        if ((paid._sum.amountCents ?? 0) < cleaningDue) {
+        if ((paid._sum.amountCents ?? 0) < upfrontDue) {
           const settings = await tx.tenantSettings.findUnique({ where: { tenantId: ctx.tenantId } });
           nextStatus = 'PENDING_PAYMENT';
           nextHoldExpiresAt = new Date(now.getTime() + (settings?.paymentProofDeadlineMinutes ?? 240) * 60_000);
@@ -994,6 +1004,23 @@ export class ReservationsService {
         now,
       });
       if (updated.status === 'CONFIRMED') {
+        const nextCleaningCents = chargeCents(result.charges, 'CLEANING');
+        if (nextCleaningCents > 0) {
+          await ensureCleaningCharge(tx, {
+            tenantId: ctx.tenantId,
+            unitId: existing.unitId,
+            reservationId: existing.id,
+            cleaningCents: nextCleaningCents,
+            now,
+          });
+        } else {
+          await reverseUnpaidCleaningCharge(tx, {
+            tenantId: ctx.tenantId,
+            unitId: existing.unitId,
+            reservationId: existing.id,
+            now,
+          });
+        }
         await syncRentalFeeCharge(tx, {
           tenantId: ctx.tenantId,
           unitId: existing.unitId,

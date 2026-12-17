@@ -137,8 +137,13 @@ export class VisitsService {
           after: { hostUnitId: created.hostUnitId, needsParking: created.needsParking },
         },
       });
-      return { ...created, nationalId: created.nationalIdMask };
+      return this.sanitizeVisit(created);
     });
+  }
+
+  private sanitizeVisit<T extends { nationalIdEnc?: unknown; nationalIdMask: string }>(visit: T) {
+    const { nationalIdEnc: _omitted, ...safe } = visit;
+    return { ...safe, nationalId: visit.nationalIdMask };
   }
 
   async checkIn(ctx: TenantContext, visitId: string, parkingSpot?: number, now: Date = new Date()) {
@@ -195,7 +200,8 @@ export class VisitsService {
       if (claimed.count !== 1) {
         throw new DomainError('VISIT_ALREADY_CHECKED_IN', 'La visita ya tiene entrada registrada.', 409);
       }
-      return tx.visit.findUniqueOrThrow({ where: { id: visit.id } });
+      const updated = await tx.visit.findUniqueOrThrow({ where: { id: visit.id } });
+      return this.sanitizeVisit(updated);
     });
   }
 
@@ -262,7 +268,7 @@ export class VisitsService {
         },
       });
 
-      return updated;
+      return this.sanitizeVisit(updated);
     });
   }
 
@@ -289,6 +295,13 @@ export class VisitsService {
         where: { tenantId: ctx.tenantId },
       });
       const amountCents = input.count * settings.extraGuestUndeclaredCents;
+      if (amountCents <= 0) {
+        throw new DomainError(
+          'UNDECLARED_GUEST_FEE_ZERO',
+          'La multa por invitado no declarado está configurada en USD 0.00.',
+          422,
+        );
+      }
       const entry = await tx.ledgerEntry.create({
         data: {
           id: generateUuidV7(),
@@ -297,7 +310,7 @@ export class VisitsService {
           type: 'EXTRA_GUEST',
           amountCents,
           description: `${input.count} invitado(s) extra no declarado(s) en reserva`,
-          reference: `RESERVATION:${input.reservationId}`,
+          reference: `UNDECLARED_GUEST:${input.reservationId}`,
         },
       });
       await tx.auditLog.create({

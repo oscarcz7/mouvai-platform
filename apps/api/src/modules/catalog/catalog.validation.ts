@@ -20,10 +20,14 @@ function parseMinutes(hhmm: string): number {
   return (h ?? 0) * 60 + (m ?? 0);
 }
 
-export function validateSchedule(schedule: AmenitySchedule | undefined): void {
+export function validateSchedule(
+  schedule: AmenitySchedule | undefined,
+  options?: { allowOvernight?: boolean },
+): void {
   if (schedule === null || schedule === undefined) {
     return;
   }
+  const allowOvernight = options?.allowOvernight === true;
   for (const [day, raw] of Object.entries(schedule)) {
     const windows = Array.isArray(raw) ? raw : [raw];
     if (windows.length === 0) {
@@ -37,10 +41,14 @@ export function validateSchedule(schedule: AmenitySchedule | undefined): void {
           422,
         );
       }
-      if (parseMinutes(window.close) <= parseMinutes(window.open)) {
+      const openMin = parseMinutes(window.open);
+      const closeMin = parseMinutes(window.close);
+      if (allowOvernight ? closeMin === openMin : closeMin <= openMin) {
         throw new DomainError(
           'INVALID_SCHEDULE',
-          `El horario de cierre (${window.close}) debe ser posterior al de apertura (${window.open}).`,
+          allowOvernight
+            ? `El horario de cierre (${window.close}) no puede ser igual al de apertura (${window.open}).`
+            : `El horario de cierre (${window.close}) debe ser posterior al de apertura (${window.open}).`,
           422,
         );
       }
@@ -70,6 +78,7 @@ export function validateAmenityInput(input: {
   cleaningFeeCents?: number;
   schedule?: AmenitySchedule;
   frequency?: AmenityFrequency | null;
+  reservationPolicy?: { schedule?: { allowOvernight?: boolean } } | null;
 }): void {
   if (!Number.isInteger(input.capacity) || input.capacity <= 0) {
     throw new DomainError('INVALID_CAPACITY', 'El aforo debe ser mayor a 0.', 422);
@@ -80,7 +89,9 @@ export function validateAmenityInput(input: {
   if (input.cleaningFeeCents !== undefined && input.cleaningFeeCents < 0) {
     throw new DomainError('INVALID_CLEANING_FEE', 'La tarifa de limpieza no puede ser negativa.', 422);
   }
-  validateSchedule(input.schedule);
+  validateSchedule(input.schedule, {
+    allowOvernight: input.reservationPolicy?.schedule?.allowOvernight === true,
+  });
   validateFrequency(input.frequency);
 }
 

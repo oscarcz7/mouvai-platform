@@ -44,7 +44,7 @@ export function extractTextFromDocx(buffer: Buffer): string {
 
     const xml = xmlBuf.toString('utf8');
     return xml
-      .replace(/<w:p[^>]*>/g, '\n')
+      .replace(/<w:p[^>]*>/g, '\n\n')
       .replace(/<w:br[^>]*\/>/g, '\n')
       .replace(/<w:tab[^>]*\/>/g, '\t')
       .replace(/<[^>]+>/g, '')
@@ -53,6 +53,7 @@ export function extractTextFromDocx(buffer: Buffer): string {
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
       .replace(/\n{3,}/g, '\n\n')
       .trim()
       .slice(0, MAX_EXTRACTED_CHARS);
@@ -72,23 +73,21 @@ function unescapePdfString(raw: string): string {
 
 function extractPdfOperators(content: string): string[] {
   const parts: string[] = [];
-  // Match literal strings inside (...) Tj or [...] TJ
-  const tjArrayRe = /\[([^\]]+)\]\s*TJ/g;
+  // Match [...] TJ and (...) Tj in document order so reading order is preserved.
+  const opRe = /\[([^\]]+)\]\s*TJ|\(([^)\\]*(?:\\.[^)\\]*)*)\)\s*Tj/g;
   let m: RegExpExecArray | null;
-  while ((m = tjArrayRe.exec(content)) !== null) {
-    const inner = m[1]!;
-    const segs: string[] = [];
-    const litRe = /\(([^)\\]*(?:\\.[^)\\]*)*)\)/g;
-    let lm: RegExpExecArray | null;
-    while ((lm = litRe.exec(inner)) !== null) {
-      segs.push(unescapePdfString(lm[1]!));
+  while ((m = opRe.exec(content)) !== null) {
+    if (m[1] !== undefined) {
+      const segs: string[] = [];
+      const litRe = /\(([^)\\]*(?:\\.[^)\\]*)*)\)/g;
+      let lm: RegExpExecArray | null;
+      while ((lm = litRe.exec(m[1])) !== null) {
+        segs.push(unescapePdfString(lm[1]!));
+      }
+      if (segs.length > 0) parts.push(segs.join(''));
+    } else if (m[2] !== undefined) {
+      parts.push(unescapePdfString(m[2]));
     }
-    if (segs.length > 0) parts.push(segs.join(''));
-  }
-
-  const tjRe = /\(([^)\\]*(?:\\.[^)\\]*)*)\)\s*Tj/g;
-  while ((m = tjRe.exec(content)) !== null) {
-    parts.push(unescapePdfString(m[1]!));
   }
   return parts;
 }
@@ -121,7 +120,7 @@ export function extractTextFromPdfLocal(buffer: Buffer): string {
   }
 
   return pieces
-    .join('\n')
+    .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, MAX_EXTRACTED_CHARS);
@@ -194,13 +193,11 @@ export async function extractDocumentText(params: {
   }
 
   if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
-    const local = extractTextFromPdfLocal(params.bytes);
-    if (local.length >= 120) return local;
-    if (params.allowLlmPdf !== false) {
+    if (params.allowLlmPdf !== false && process.env['ANTHROPIC_API_KEY']) {
       const viaClaude = await extractPdfWithClaude(params.bytes);
       if (viaClaude) return viaClaude;
     }
-    return local;
+    return extractTextFromPdfLocal(params.bytes);
   }
 
   return '';

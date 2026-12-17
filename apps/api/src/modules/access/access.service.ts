@@ -623,8 +623,8 @@ export class AccessService {
       endsAt: data.reservation.endsAt.toISOString(),
       validFrom: data.credential.validFrom.toISOString(),
       validTo: data.credential.validTo.toISOString(),
-      employeeNo: data.credential.employeeNo,
-      code: isRevoked ? null : data.credential.code,
+      employeeNo: isExpired || isRevoked ? null : data.credential.employeeNo,
+      code: isRevoked || isExpired ? null : data.credential.code,
       syncStatus: data.credential.syncStatus,
       reservationStatus: data.reservation.status,
       isRevoked,
@@ -883,6 +883,18 @@ export class AccessService {
     };
 
     return this.prisma.withTenant(ctx, async (tx) => {
+      // Reap commands stuck in PROCESSING for > 5 minutes (e.g., gateway crash before ACK)
+      const staleBefore = new Date(Date.now() - 5 * 60 * 1000);
+      await tx.gatewayCommand.updateMany({
+        where: {
+          tenantId,
+          status: 'PROCESSING',
+          updatedAt: { lt: staleBefore },
+          attempts: { lt: 5 },
+        },
+        data: { status: 'PENDING' },
+      });
+
       const pending = await tx.gatewayCommand.findMany({
         where: { tenantId, status: 'PENDING' },
         include: {
@@ -950,13 +962,28 @@ export class AccessService {
       });
 
       if (cmd.credentialId) {
-        const siblingCommands = await tx.gatewayCommand.findMany({
-          where: { tenantId, credentialId: cmd.credentialId, type: cmd.type },
-        });
+        const [credential, siblingCommands] = await Promise.all([
+          tx.credential.findFirst({
+            where: { id: cmd.credentialId, tenantId },
+            select: { id: true, syncStatus: true },
+          }),
+          tx.gatewayCommand.findMany({
+            where: { tenantId, credentialId: cmd.credentialId, type: cmd.type },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ]);
+
+        // Only consider the latest command per reader so resync after a historical failure recovers cleanly.
+        const latestByReader = new Map<string, (typeof siblingCommands)[number]>();
+        for (const c of siblingCommands) {
+          const readerKey = c.readerId ?? c.id;
+          if (!latestByReader.has(readerKey)) latestByReader.set(readerKey, c);
+        }
+        const latestCommands = Array.from(latestByReader.values());
 
         if (cmd.type === 'UPSERT_CREDENTIAL') {
-          const anyFailed = siblingCommands.some((c) => c.status === 'FAILED');
-          const allAcked = siblingCommands.every((c) => c.status === 'ACKED');
+          const anyFailed = latestCommands.some((c) => c.status === 'FAILED');
+          const allAcked = latestCommands.length > 0 && latestCommands.every((c) => c.status === 'ACKED');
           await tx.credential.update({
             where: { id: cmd.credentialId },
             data: {
@@ -965,8 +992,8 @@ export class AccessService {
               syncedAt: allAcked ? now : undefined,
             },
           });
-        } else if (cmd.type === 'REVOKE_CREDENTIAL') {
-          const allAcked = siblingCommands.every((c) => c.status === 'ACKED');
+        } else if (cmd.type === 'REVOKE_CREDENTIAL' && credential?.syncStatus === 'REVOKE_PENDING') {
+          const allAcked = latestCommands.length > 0 && latestCommands.every((c) => c.status === 'ACKED');
           await tx.credential.update({
             where: { id: cmd.credentialId },
             data: {

@@ -12,6 +12,8 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [useRecovery, setUseRecovery] = useState(false);
   const [needsTotp, setNeedsTotp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -35,7 +37,8 @@ export default function LoginPage() {
       const res = await authApi.login({
         email,
         password,
-        ...(needsTotp && totpCode ? { totpCode } : {}),
+        ...(needsTotp && !useRecovery && totpCode ? { totpCode } : {}),
+        ...(needsTotp && useRecovery && recoveryCode ? { recoveryCode: recoveryCode.trim() } : {}),
       });
 
       if (res.requires2faSetup && res.setupToken) {
@@ -49,7 +52,7 @@ export default function LoginPage() {
         if (res.user.tenants[0]) {
           sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
         }
-        router.push('/dashboard');
+        router.push(res.user.role === 'GUARD' ? '/dashboard/garita' : '/dashboard');
       }
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'TOTP_REQUIRED') {
@@ -100,10 +103,13 @@ export default function LoginPage() {
         )}
 
         <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '14px' }}>
-          <label style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
+          <label htmlFor="login-email" style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
             Correo electrónico
             <input
+              id="login-email"
+              name="email"
               type="email"
+              autoComplete="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -118,10 +124,13 @@ export default function LoginPage() {
             />
           </label>
 
-          <label style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
+          <label htmlFor="login-password" style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
             Contraseña
             <input
+              id="login-password"
+              name="password"
               type="password"
+              autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -136,30 +145,84 @@ export default function LoginPage() {
           </label>
 
           {needsTotp && (
-            <label style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
-              Código de verificación (6 dígitos)
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                required
-                autoFocus
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="000000"
-                style={{
-                  padding: '11px 13px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--color-primary)',
-                  backgroundColor: 'var(--color-bg)',
-                  color: 'var(--color-text)',
-                  letterSpacing: '4px',
+            <div style={{ display: 'grid', gap: '8px' }}>
+              {!useRecovery ? (
+                <label htmlFor="login-totp" style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
+                  Código de verificación (6 dígitos)
+                  <input
+                    id="login-totp"
+                    name="totpCode"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    required
+                    autoFocus
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="000000"
+                    style={{
+                      padding: '11px 13px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--color-primary)',
+                      backgroundColor: 'var(--color-bg)',
+                      color: 'var(--color-text)',
+                      letterSpacing: '4px',
+                    }}
+                  />
+                  <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--color-text-muted)' }}>
+                    Credenciales verificadas. Ingresa el código de tu aplicación autenticadora para entrar.
+                  </span>
+                </label>
+              ) : (
+                <label htmlFor="login-recovery" style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 500 }}>
+                  Código de recuperación 2FA
+                  <input
+                    id="login-recovery"
+                    name="recoveryCode"
+                    type="text"
+                    autoComplete="off"
+                    required
+                    autoFocus
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value)}
+                    placeholder="XXXX-XXXX"
+                    style={{
+                      padding: '11px 13px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--color-primary)',
+                      backgroundColor: 'var(--color-bg)',
+                      color: 'var(--color-text)',
+                      fontFamily: 'monospace',
+                      letterSpacing: '2px',
+                    }}
+                  />
+                  <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--color-text-muted)' }}>
+                    Usa uno de tus códigos de recuperación de un solo uso guardados al activar 2FA.
+                  </span>
+                </label>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setUseRecovery((prev) => !prev);
+                  setError(null);
                 }}
-              />
-              <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--color-text-muted)' }}>
-                Credenciales verificadas. Ingresa el código de tu aplicación autenticadora para entrar.
-              </span>
-            </label>
+                style={{
+                  justifySelf: 'start',
+                  padding: 0,
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--color-primary)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                }}
+              >
+                {useRecovery ? 'Usar código de la app autenticadora' : '¿Perdiste el autenticador? Usar código de recuperación'}
+              </button>
+            </div>
           )}
 
           {error && (

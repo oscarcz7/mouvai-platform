@@ -65,7 +65,7 @@ export class WhatsAppApiError extends Error {
 
 type FetchLike = (
   input: string,
-  init: { method: string; headers: Record<string, string>; body: string | FormData },
+  init: { method: string; headers: Record<string, string>; body?: string | FormData },
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -164,7 +164,6 @@ export class WhatsAppClient implements WhatsAppSender {
     const meta = await this.fetchImpl(`https://graph.facebook.com/${WA_GRAPH_VERSION}/${mediaId}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
-      body: '',
     });
     const info = (await meta.json().catch(() => ({}))) as { url?: string; mime_type?: string; error?: { message?: string } };
     if (!meta.ok || !info.url) {
@@ -173,7 +172,6 @@ export class WhatsAppClient implements WhatsAppSender {
     const file = await this.fetchImpl(info.url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
-      body: '',
     });
     if (!file.ok) throw new WhatsAppApiError(file.status, undefined, `HTTP ${file.status} al descargar el archivo`);
     const bytes = await (file as unknown as { arrayBuffer(): Promise<ArrayBuffer> }).arrayBuffer();

@@ -54,7 +54,7 @@ export function signPassToken(payload: PassTokenPayload): string {
   return `${encoded}.${sig}`;
 }
 
-export function verifyPassToken(token: string): PassTokenPayload | null {
+export function verifyPassToken(token: string, nowMs: number = Date.now()): PassTokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -70,6 +70,9 @@ export function verifyPassToken(token: string): PassTokenPayload | null {
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<PassTokenPayload>;
     if (typeof parsed.cid !== 'string' || typeof parsed.tid !== 'string' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (parsed.exp < Math.floor(nowMs / 1000)) {
       return null;
     }
     return { cid: parsed.cid, tid: parsed.tid, exp: parsed.exp };

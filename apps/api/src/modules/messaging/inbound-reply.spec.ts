@@ -7,8 +7,8 @@ import { PendingBookingStore } from './reservation-tools.js';
 type Row = { from_wa_id: string; message_type: string; body_text: string | null; processed_at: Date | null };
 
 function fakeFetch(status: number, body: unknown) {
-  const calls: Array<{ url: string; init: { method: string; headers: Record<string, string>; body: string | FormData } }> = [];
-  const fn = async (url: string, init: { method: string; headers: Record<string, string>; body: string | FormData }) => {
+  const calls: Array<{ url: string; init: { method: string; headers: Record<string, string>; body?: string | FormData } }> = [];
+  const fn = async (url: string, init: { method: string; headers: Record<string, string>; body?: string | FormData }) => {
     calls.push({ url, init });
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };

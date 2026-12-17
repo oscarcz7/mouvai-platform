@@ -347,6 +347,7 @@ export class InboundReplyService implements OnApplicationBootstrap {
             where: {
               validFrom: { lte: now },
               OR: [{ validTo: null }, { validTo: { gt: now } }],
+              unit: { isActive: true },
             },
             orderBy: { validFrom: 'desc' },
             select: {
@@ -354,12 +355,14 @@ export class InboundReplyService implements OnApplicationBootstrap {
               role: true,
               unit: { select: { number: true, unitType: { select: { name: true } } } },
             },
-            take: 1,
           },
         },
       }),
     );
-    const occupancy = person?.occupancies[0];
+    const activeOccupancies = person?.occupancies ?? [];
+    // Prefer an active residential occupancy over OWNER_LANDLORD when a person holds multiple units.
+    const occupancy =
+      activeOccupancies.find((o) => o.role !== 'OWNER_LANDLORD') ?? activeOccupancies[0];
     if (!person || !occupancy) return null;
     return {
       tenantId,

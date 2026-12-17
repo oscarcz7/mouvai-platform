@@ -10,6 +10,7 @@ export default function Setup2faPage() {
   const [secret, setSecret] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [nextHome, setNextHome] = useState('/dashboard');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -43,6 +44,7 @@ export default function Setup2faPage() {
       if (res.user.tenants[0]) {
         sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
       }
+      setNextHome(res.user.role === 'GUARD' ? '/dashboard/garita' : '/dashboard');
       setRecoveryCodes(res.recoveryCodes);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Código inválido.');
@@ -83,7 +85,7 @@ export default function Setup2faPage() {
             </div>
             <button
               type="button"
-              onClick={() => router.push('/dashboard')}
+              onClick={() => router.push(nextHome)}
               style={{
                 padding: '11px 18px',
                 borderRadius: '999px',

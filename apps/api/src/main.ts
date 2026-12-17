@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import * as Sentry from '@sentry/node';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { type NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 import { DomainErrorFilter } from './common/filters/domain-error.filter.js';
@@ -18,7 +19,9 @@ async function bootstrap(): Promise<void> {
   }
 
   const logger = new JsonLogger();
-  const app = await NestFactory.create(AppModule, { logger, rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger, rawBody: true });
+  app.useBodyParser('json', { limit: '16mb' });
+  app.useBodyParser('urlencoded', { limit: '16mb', extended: true });
   // Behind Cloud Run's front end: trust N proxy hops so req.ip is the real client IP
   // (rightmost untrusted X-Forwarded-For entry; a client-forged XFF prefix is ignored).
   const trustHops = Number(process.env['TRUST_PROXY_HOPS'] ?? (process.env['NODE_ENV'] === 'production' ? 1 : 0));

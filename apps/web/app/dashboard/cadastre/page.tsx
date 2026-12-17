@@ -47,7 +47,7 @@ interface CadastreImportPreview {
   rows: Array<{ row: number; valid: boolean; errors: string[] }>;
 }
 
-function parseCsvLine(line: string): string[] {
+function parseCsvLine(line: string, delimiter: ',' | ';' = ','): string[] {
   const result: string[] = [];
   let current = '';
   let inQuotes = false;
@@ -60,7 +60,7 @@ function parseCsvLine(line: string): string[] {
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === ',' && !inQuotes) {
+    } else if (ch === delimiter && !inQuotes) {
       result.push(current.trim());
       current = '';
     } else {
@@ -145,17 +145,20 @@ export default function CadastrePage() {
       setPersons(p);
       setUnitTypes(ut);
       setFeePerSqmCents(settings?.monthlyFeePerSqmCents ?? 0);
-      if (!uTypeId && ut[0]) {
-        setUTypeId(ut[0].id);
-        setUBedrooms(String(ut[0].bedrooms ?? 1));
+      if (ut[0]) {
+        const firstType = ut[0];
+        setUTypeId((prev) => {
+          if (!prev) setUBedrooms(String(firstType.bedrooms ?? 1));
+          return prev || firstType.id;
+        });
       }
-      if (!oUnitId && u[0]) setOUnitId(u[0].id);
-      if (!oPersonId && p[0]) setOPersonId(p[0].id);
+      if (u[0]) setOUnitId((prev) => prev || u[0]!.id);
+      if (p[0]) setOPersonId((prev) => prev || p[0]!.id);
       setPageError(null);
     } catch (err) {
       setPageError(err instanceof Error ? err.message : 'No se pudo cargar el catastro.');
     }
-  }, [apiFetch, tenantId, uTypeId, oUnitId, oPersonId]);
+  }, [apiFetch, tenantId]);
 
   useEffect(() => {
     void loadData();
@@ -366,16 +369,22 @@ export default function CadastrePage() {
   }
 
   function parseCadastreCsv(raw: string): Array<Record<string, unknown>> {
-    const lines = raw
+    // Strip UTF-8 BOM (\uFEFF) added by Excel and our own downloadCsv helper.
+    const cleaned = raw.replace(/^\uFEFF/, '');
+    const lines = cleaned
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     if (lines.length < 2) return [];
-    const headers = parseCsvLine(lines[0]!).map((h) => h.toLowerCase());
+    const headerLine = lines[0]!;
+    // Auto-detect semicolon delimiter exported by Spanish-locale Excel.
+    const delimiter: ',' | ';' =
+      headerLine.split(';').length > headerLine.split(',').length ? ';' : ',';
+    const headers = parseCsvLine(headerLine, delimiter).map((h) => h.replace(/^\uFEFF/, '').toLowerCase());
     const idx = (name: string) => headers.indexOf(name.toLowerCase());
     const rows: Array<Record<string, unknown>> = [];
     for (const line of lines.slice(1)) {
-      const cols = parseCsvLine(line);
+      const cols = parseCsvLine(line, delimiter);
       const get = (name: string) => {
         const i = idx(name);
         return i >= 0 ? (cols[i] ?? '') : '';

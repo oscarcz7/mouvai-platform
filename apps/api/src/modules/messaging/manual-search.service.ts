@@ -54,7 +54,18 @@ export function chunkManualText(raw: string, maxWords = 320): ManualChunkInput[]
   for (const sec of sections) {
     let acc: string[] = [];
     let wordCount = 0;
+    const expanded: string[] = [];
     for (const p of sec.paragraphs) {
+      const pWords = p.split(/\s+/);
+      if (pWords.length <= maxWords) {
+        expanded.push(p);
+      } else {
+        for (let i = 0; i < pWords.length; i += maxWords) {
+          expanded.push(pWords.slice(i, i + maxWords).join(' '));
+        }
+      }
+    }
+    for (const p of expanded) {
       const words = p.split(/\s+/).length;
       if (wordCount > 0 && wordCount + words > maxWords) {
         chunks.push({ sectionTitle: sec.title, content: acc.join('\n\n') });

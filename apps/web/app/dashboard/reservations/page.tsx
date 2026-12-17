@@ -124,17 +124,22 @@ export default function ReservationsPage() {
       setRows(res);
       setAmenities(am.filter((a) => a.mode !== 'FREE_USE'));
       setUnits(un);
-      if (!unitId && un.length > 0) {
+      if (un.length > 0) {
         const firstWithOccupant = un.find((u) => getActiveOccupancies(u).length > 0) ?? un[0]!;
-        setUnitId(firstWithOccupant.id);
-        const activeOccs = getActiveOccupancies(firstWithOccupant);
-        setPersonId(activeOccs[0]?.personId ?? '');
+        setUnitId((prev) => {
+          if (!prev) {
+            const activeOccs = getActiveOccupancies(firstWithOccupant);
+            setPersonId(activeOccs[0]?.personId ?? '');
+            return firstWithOccupant.id;
+          }
+          return prev;
+        });
       }
       setPageError(null);
     } catch (err) {
       setPageError(err instanceof Error ? err.message : 'No se pudieron cargar las reservas.');
     }
-  }, [apiFetch, tenantId, unitId]);
+  }, [apiFetch, tenantId]);
 
   const selectedUnit = units.find((u) => u.id === unitId);
   const activeOccupancies = getActiveOccupancies(selectedUnit);

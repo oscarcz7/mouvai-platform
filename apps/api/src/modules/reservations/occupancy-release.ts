@@ -1,7 +1,11 @@
 import type { TenantContext } from '@mouvai/domain';
 import { generateUuidV7 } from '@mouvai/domain';
 import type { Prisma } from '@prisma/client';
-import { reverseUnpaidCleaningCharge, syncExtraGuestCharge } from '../billing/reservation-ledger.js';
+import {
+  reverseUnpaidCleaningCharge,
+  syncExtraGuestCharge,
+  syncRentalFeeCharge,
+} from '../billing/reservation-ledger.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -9,7 +13,12 @@ export interface ReleaseDeps {
   revokeCredentials(tx: Tx, ctx: TenantContext, reservationId: string, now: Date): Promise<number>;
 }
 
-export const ACTIVE_RESERVATION_STATUSES = ['CONFIRMED', 'PENDING_PAYMENT', 'IN_REVIEW'] as const;
+export const ACTIVE_RESERVATION_STATUSES = [
+  'CONFIRMED',
+  'PENDING_PAYMENT',
+  'IN_REVIEW',
+  'PENDING_APPROVAL',
+] as const;
 
 /**
  * A person no longer occupies a unit (occupancy removed or expired). Their future reservations in
@@ -57,6 +66,14 @@ export async function releaseOccupancyInTx(
       tenantId: ctx.tenantId,
       unitId: params.unitId,
       reservationId: row.id,
+      now: params.now,
+    });
+    await syncRentalFeeCharge(tx, {
+      tenantId: ctx.tenantId,
+      unitId: params.unitId,
+      reservationId: row.id,
+      targetCents: 0,
+      allowDecrease: true,
       now: params.now,
     });
     await tx.auditLog.create({

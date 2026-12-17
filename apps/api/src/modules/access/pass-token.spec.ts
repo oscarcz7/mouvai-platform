@@ -35,5 +35,13 @@ describe('pass-token & Hikvision credential helpers', () => {
     const [, sig] = token.split('.');
     const tampered = `${Buffer.from('{"cid":"x","tid":"y","exp":9999999999}').toString('base64url')}.${sig}`;
     expect(verifyPassToken(tampered)).toBeNull();
+
+    // Expired token is rejected
+    const expired = signPassToken({
+      cid: '01950000-0000-7000-8000-000000000001',
+      tid: '01950000-0000-7000-8000-000000000002',
+      exp: Math.floor(Date.now() / 1000) - 60,
+    });
+    expect(verifyPassToken(expired)).toBeNull();
   });
 });

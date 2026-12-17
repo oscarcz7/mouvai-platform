@@ -19,7 +19,7 @@ describe('Catalog validations', () => {
     expect(() => validateAmenityInput({ capacity: 10, maxDurationMinutes: 0 })).toThrow();
   });
 
-  it('rejects schedule where close <= open', () => {
+  it('rejects schedule where close <= open unless allowOvernight is enabled', () => {
     expect(() =>
       validateAmenityInput({
         capacity: 10,
@@ -27,6 +27,15 @@ describe('Catalog validations', () => {
         schedule: { all: { open: '22:00', close: '08:00' } },
       }),
     ).toThrow();
+
+    expect(() =>
+      validateAmenityInput({
+        capacity: 10,
+        maxDurationMinutes: 360,
+        schedule: { all: { open: '20:00', close: '02:00' } },
+        reservationPolicy: { schedule: { allowOvernight: true } },
+      }),
+    ).not.toThrow();
   });
 
   it('rejects frequency max <= 0', () => {

@@ -1,9 +1,10 @@
-import { DomainError, type TenantContext } from '@mouvai/domain';
-import { zonedLocalToUtc } from '@mouvai/rules';
+import { DomainError, type AmenityReservationPolicy, type TenantContext } from '@mouvai/domain';
+import { evaluateCancellation, resolveAmenityPolicy, zonedLocalToUtc } from '@mouvai/rules';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { ReservationsService } from '../reservations/reservations.service.js';
 import type { ConversationTools, DirectOutboundMessage, InteractiveButtonOption, ToolDefinition } from './conversation-agent.js';
+import type { ConversationStateService } from './conversation-state.service.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
 
 const DEFAULT_TIMEZONE = 'America/Guayaquil';
@@ -123,6 +124,7 @@ interface ReservationToolDeps {
   access: AccessService;
   sender: WhatsAppSender;
   pending: PendingBookingStore;
+  state?: ConversationStateService;
   now?: () => Date;
 }
 
@@ -406,7 +408,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const amenityName = found.map((a) => a.name).join(' + ');
       const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenityIds);
       if (problem) return problem;
-      deps.pending.set(resident.tenantId, resident.waId, {
+      const proposal: PendingBooking = {
         amenityIds,
         amenityName,
         startsAt: parsed.startsAt,
@@ -415,12 +417,26 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         proposedInTurn: turnId,
         createdAt: Date.now(),
         totalCents,
-      });
+      };
+      deps.pending.set(resident.tenantId, resident.waId, proposal);
+      await deps.state?.setPending(
+        resident.tenantId,
+        resident.waId,
+        { kind: 'booking', proposedInTurn: turnId, payload: proposal as unknown as Record<string, unknown> },
+        PENDING_TTL_MS,
+        now(),
+      );
       return `Propuesta lista: ${formatSlot(parsed.slot, amenityName)}.${costLine(totalCents)} Pide al residente que responda sí para confirmar. No está reservado todavía.`;
     }
 
     if (name === 'confirm_booking') {
-      const pending = deps.pending.get(resident.tenantId, resident.waId);
+      let pending = deps.pending.get(resident.tenantId, resident.waId);
+      if (!pending && deps.state) {
+        const persisted = await deps.state.getPending(resident.tenantId, resident.waId, now());
+        if (persisted?.kind === 'booking') {
+          pending = persisted.payload as unknown as PendingBooking;
+        }
+      }
       if (!pending) return 'No hay una propuesta pendiente. Primero usa propose_booking.';
       if (pending.proposedInTurn === turnId) {
         return 'La propuesta fue en este mismo mensaje. Pide al residente que confirme en su siguiente mensaje.';
@@ -439,12 +455,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       } catch (err) {
         // The proposal is spent either way; a rejected slot must be reported, not retried blindly.
         deps.pending.clear(resident.tenantId, resident.waId);
+        await deps.state?.clearPending(resident.tenantId, resident.waId);
         if (err instanceof DomainError) {
           return `No se pudo confirmar la reserva: ${err.message} Ofrece otro horario si el residente quiere.`;
         }
         throw err;
       }
       deps.pending.clear(resident.tenantId, resident.waId);
+      await deps.state?.clearPending(resident.tenantId, resident.waId);
 
       if (created.status === 'PENDING_APPROVAL') {
         return (
@@ -580,7 +598,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (!sim.ok) return sim.message;
 
       const label = `${amenityName}, ${formatWhen(start.toISOString(), end.toISOString(), timeZone)}`;
-      deps.pending.setModify(resident.tenantId, resident.waId, {
+      const modProposal: PendingModify = {
         reservationId: row.id,
         amenityIds,
         amenityName,
@@ -590,7 +608,15 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         label,
         proposedInTurn: turnId,
         createdAt: Date.now(),
-      });
+      };
+      deps.pending.setModify(resident.tenantId, resident.waId, modProposal);
+      await deps.state?.setPending(
+        resident.tenantId,
+        resident.waId,
+        { kind: 'modify_booking', proposedInTurn: turnId, payload: modProposal as unknown as Record<string, unknown> },
+        PENDING_TTL_MS,
+        now(),
+      );
       return `Propuesta de modificar reserva a: ${label}.${costLine(sim.totalCents)} Pide al residente que confirme para aplicar el cambio. Todavía no está modificada.`;
     }
 
@@ -600,27 +626,116 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       const row = await findOwnReservation(ref);
       if (!row) return 'No encontré esa reserva entre las del residente.';
       if (row.startsAt.getTime() <= now().getTime()) return 'Esa reserva ya ocurrió y no se puede cancelar.';
-      const policy = await deps.prisma.withTenant(ctx, (tx) =>
-        tx.tenantSettings?.findUnique
-          ? tx.tenantSettings.findUnique({
+      const { settingsRow, amenityRows } = await deps.prisma.withTenant(ctx, async (tx) => {
+        const s = tx.tenantSettings?.findUnique
+          ? await tx.tenantSettings.findUnique({
               where: { tenantId: resident.tenantId },
-              select: { cancellationPolicy: true },
+              select: {
+                cancellationPolicy: true,
+                defaultReservationPolicy: true,
+                generalAdvanceHours: true,
+                shortNoticeAdvanceMinutes: true,
+                depositRequiredCents: true,
+                confirmWithCleaningCharge: true,
+              },
             })
-          : Promise.resolve(null),
-      );
-      const minHours = (policy?.cancellationPolicy as { minHoursBefore?: unknown } | null)?.minHoursBefore;
-      const hoursLeft = (row.startsAt.getTime() - now().getTime()) / 3_600_000;
-      if (typeof minHours === 'number' && minHours > 0 && hoursLeft < minHours) {
-        return `Las reservas solo pueden cancelarse con al menos ${minHours} horas de anticipación. Informa al residente que administración puede revisar el caso.`;
+          : null;
+        const ams =
+          row.amenityIds.length > 0 && tx.amenity?.findMany
+            ? await tx.amenity.findMany({
+                where: { tenantId: resident.tenantId, id: { in: row.amenityIds } },
+                select: {
+                  id: true,
+                  code: true,
+                  name: true,
+                  mode: true,
+                  capacity: true,
+                  maxDurationMinutes: true,
+                  advancePolicy: true,
+                  cleaningFeeCents: true,
+                  requiresDeposit: true,
+                  appliesGuestQuota: true,
+                  reservationPolicy: true,
+                },
+              })
+            : [];
+        return { settingsRow: s, amenityRows: ams };
+      });
+
+      let lateFeeCents = 0;
+      let cancelNote = '';
+      if (amenityRows.length > 0 && settingsRow) {
+        const tenantDefault = (settingsRow.defaultReservationPolicy ?? null) as AmenityReservationPolicy | null;
+        const legacyCancel = settingsRow.cancellationPolicy as
+          | { minHoursBefore?: number; cleaningFeeHandling?: 'NON_REFUNDABLE' | 'REFUNDABLE' | 'CREDIT' }
+          | null;
+        const ruleSettings = {
+          depositRequiredCents: settingsRow.depositRequiredCents ?? 0,
+          arrearsToleranceMonths: 0,
+          extraGuestDeclaredCents: 0,
+          generalAdvanceHours: settingsRow.generalAdvanceHours ?? 24,
+          shortNoticeAdvanceMinutes: settingsRow.shortNoticeAdvanceMinutes ?? 60,
+          confirmWithCleaningCharge: settingsRow.confirmWithCleaningCharge ?? false,
+          cancellationPolicy: legacyCancel,
+          defaultReservationPolicy: tenantDefault,
+        };
+        const policies = amenityRows.map((am) =>
+          resolveAmenityPolicy(ruleSettings, {
+            id: am.id,
+            code: am.code,
+            name: am.name,
+            mode: am.mode as 'EXCLUSIVE' | 'SHARED' | 'FREE_USE',
+            capacity: am.capacity,
+            maxDurationMinutes: am.maxDurationMinutes,
+            advancePolicy: am.advancePolicy as 'GENERAL' | 'SHORT_NOTICE_ALLOWED',
+            schedule: null,
+            frequency: null,
+            appliesGuestQuota: am.appliesGuestQuota,
+            requiresDeposit: am.requiresDeposit,
+            cleaningFeeCents: am.cleaningFeeCents,
+            reservationPolicy: (am.reservationPolicy ?? null) as AmenityReservationPolicy | null,
+          }),
+        );
+        const evalCancel = evaluateCancellation({
+          now: now(),
+          reservationStartsAt: row.startsAt,
+          policies,
+          actorIsAdmin: false,
+        });
+        if (!evalCancel.ok) {
+          return `Las reservas solo pueden cancelarse con al menos ${evalCancel.minHoursBefore} horas de anticipación. Informa al residente que administración puede revisar el caso.`;
+        }
+        if (evalCancel.outsidePolicy && evalCancel.lateFeeCents > 0) {
+          lateFeeCents = evalCancel.lateFeeCents;
+        }
+      } else {
+        const minHours = (settingsRow?.cancellationPolicy as { minHoursBefore?: unknown } | null)?.minHoursBefore;
+        const hoursLeft = (row.startsAt.getTime() - now().getTime()) / 3_600_000;
+        if (typeof minHours === 'number' && minHours > 0 && hoursLeft < minHours) {
+          return `Las reservas solo pueden cancelarse con al menos ${minHours} horas de anticipación. Informa al residente que administración puede revisar el caso.`;
+        }
       }
+
+      if (lateFeeCents > 0) {
+        cancelNote = ` Aviso: esta cancelación está fuera del plazo gratuito y generará un cargo por cancelación tardía de ${usd(lateFeeCents)}.`;
+      }
+
       const label = `${row.amenityName}, ${formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString(), timeZone)}`;
-      deps.pending.setCancel(resident.tenantId, resident.waId, {
+      const cancelProposal: PendingCancel = {
         reservationId: row.id,
         label,
         proposedInTurn: turnId,
         createdAt: Date.now(),
-      });
-      return `Propuesta de cancelar: ${label}. Pide al residente que responda sí para cancelarla o no para conservarla. Todavía no está cancelada.`;
+      };
+      deps.pending.setCancel(resident.tenantId, resident.waId, cancelProposal);
+      await deps.state?.setPending(
+        resident.tenantId,
+        resident.waId,
+        { kind: 'cancel_booking', proposedInTurn: turnId, payload: cancelProposal as unknown as Record<string, unknown> },
+        PENDING_TTL_MS,
+        now(),
+      );
+      return `Propuesta de cancelar: ${label}.${cancelNote} Pide al residente que responda sí para cancelarla o no para conservarla. Todavía no está cancelada.`;
     }
 
     if (name === 'resend_pass') {
@@ -651,13 +766,15 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     if (words.length === 0) return null;
     const change = ['hora', 'horas', 'mejor', 'cambio', 'cambia', 'cambiar', 'dia', 'manana', 'pasado', 'a', 'las', 'con', 'para'];
     if (words.some((w) => /^\d/.test(w)) || words.some((w) => change.includes(w))) return null;
-    const no = ['no', 'cancelar', 'cancela', 'cancelo', 'cancelado', 'anula', 'anular'];
-    if (words.some((w) => no.includes(w))) return 'no';
     const yes = [
       'si', 'sip', 'confirmo', 'confirmado', 'confirmada', 'confirmar', 'confirma', 'ok', 'okay', 'dale', 'claro',
       'acepto', 'listo', 'perfecto', 'correcto', 'exacto', 'reservalo', 'adelante', 'vale', 'obvio',
     ];
-    return words.some((w) => yes.includes(w)) ? 'yes' : null;
+    if (words.includes('no')) return 'no';
+    if (words.some((w) => yes.includes(w))) return 'yes';
+    const cancelWords = ['cancelar', 'cancela', 'cancelo', 'cancelado', 'anula', 'anular'];
+    if (words.some((w) => cancelWords.includes(w))) return 'no';
+    return null;
   }
 
   /**
@@ -733,9 +850,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
   }
 
   async function confirmCancel(): Promise<string> {
-    const pending = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
+    let pending = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
+    if (!pending && deps.state) {
+      const persisted = await deps.state.getPending(resident.tenantId, resident.waId, now());
+      if (persisted?.kind === 'cancel_booking') pending = persisted.payload as unknown as PendingCancel;
+    }
     if (!pending) return 'No hay una cancelación pendiente.';
     deps.pending.clearCancel(resident.tenantId, resident.waId);
+    await deps.state?.clearPending(resident.tenantId, resident.waId);
     try {
       await deps.reservations.cancel(ctx, pending.reservationId, 'Cancelada por el residente por WhatsApp', now());
       return `Reserva cancelada: ${pending.label}.`;
@@ -747,9 +869,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
   }
 
   async function confirmModify(): Promise<string> {
-    const pending = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
+    let pending = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
+    if (!pending && deps.state) {
+      const persisted = await deps.state.getPending(resident.tenantId, resident.waId, now());
+      if (persisted?.kind === 'modify_booking') pending = persisted.payload as unknown as PendingModify;
+    }
     if (!pending) return 'No hay una modificación pendiente.';
     deps.pending.clearModify(resident.tenantId, resident.waId);
+    await deps.state?.clearPending(resident.tenantId, resident.waId);
     try {
       await deps.reservations.update(
         ctx,
@@ -772,7 +899,17 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
 
   async function preempt(text: string): Promise<string | null> {
     const decision = classifyAnswer(text);
-    const pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
+    let pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
+    let cancel = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
+    let modify = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
+
+    if (!pending && !cancel && !modify && deps.state) {
+      const persisted = await deps.state.getPending(resident.tenantId, resident.waId, now());
+      if (persisted?.kind === 'booking') pending = persisted.payload as unknown as PendingBooking;
+      else if (persisted?.kind === 'cancel_booking') cancel = persisted.payload as unknown as PendingCancel;
+      else if (persisted?.kind === 'modify_booking') modify = persisted.payload as unknown as PendingModify;
+    }
+
     if (pending && pending.proposedInTurn !== turnId) {
       if (decision === 'yes') {
         try {
@@ -784,23 +921,24 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       }
       if (decision === 'no') {
         deps.pending.clear(resident.tenantId, resident.waId);
+        await deps.state?.clearPending(resident.tenantId, resident.waId);
         return 'Listo, no hice ninguna reserva.';
       }
       return null;
     }
-    const cancel = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
     if (cancel && cancel.proposedInTurn !== turnId) {
       if (decision === 'yes') return confirmCancel();
       if (decision === 'no') {
         deps.pending.clearCancel(resident.tenantId, resident.waId);
+        await deps.state?.clearPending(resident.tenantId, resident.waId);
         return 'Listo, la reserva sigue activa.';
       }
     }
-    const modify = deps.pending.getModify(resident.tenantId, resident.waId, Date.now());
     if (modify && modify.proposedInTurn !== turnId) {
       if (decision === 'yes') return confirmModify();
       if (decision === 'no') {
         deps.pending.clearModify(resident.tenantId, resident.waId);
+        await deps.state?.clearPending(resident.tenantId, resident.waId);
         return 'Listo, mantuve tu reserva sin cambios.';
       }
     }

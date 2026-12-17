@@ -155,13 +155,17 @@ function classifyYesNo(text: string): 'yes' | 'no' | null {
   if (words.length === 0) return null;
   const change = ['hora', 'horas', 'mejor', 'cambio', 'cambia', 'cambiar', 'dia', 'manana', 'pasado', 'a', 'las', 'con', 'para'];
   if (words.some((w) => /^\d/.test(w)) || words.some((w) => change.includes(w))) return null;
-  const no = ['no', 'cancelar', 'cancela', 'cancelo', 'cancelado', 'anula', 'anular'];
-  if (words.some((w) => no.includes(w))) return 'no';
   const yes = [
     'si', 'sip', 'confirmo', 'confirmado', 'confirmada', 'confirmar', 'confirma', 'ok', 'okay', 'dale', 'claro',
     'acepto', 'listo', 'perfecto', 'correcto', 'exacto', 'reservalo', 'adelante', 'vale', 'obvio',
   ];
-  return words.some((w) => yes.includes(w)) ? 'yes' : null;
+  const hasExplicitNo = words.includes('no');
+  const hasYes = words.some((w) => yes.includes(w));
+  if (hasExplicitNo) return 'no';
+  if (hasYes) return 'yes';
+  const cancelWords = ['cancelar', 'cancela', 'cancelo', 'cancelado', 'anula', 'anular'];
+  if (words.some((w) => cancelWords.includes(w))) return 'no';
+  return null;
 }
 
 /**
@@ -186,6 +190,7 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
       access: deps.access,
       sender: deps.sender,
       pending: deps.pending,
+      state: deps.state,
       now: deps.now,
     },
     resident,

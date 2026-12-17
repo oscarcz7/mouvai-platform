@@ -338,22 +338,32 @@ export class TenantsService {
       validateAmenityInput(amenity);
     }
 
+    const hasContacts =
+      config.tenant.administrator !== undefined || config.tenant.security !== undefined;
     const tenant = await this.prisma.tenant.upsert({
       where: { code },
       update: {
         name: config.tenant.name.trim(),
-        ruc: config.tenant.ruc,
-        logoUrl: config.tenant.logoUrl,
-        timezone: config.tenant.timezone ?? 'America/Guayaquil',
+        ...(config.tenant.ruc !== undefined ? { ruc: config.tenant.ruc } : {}),
+        ...(config.tenant.logoUrl !== undefined ? { logoUrl: config.tenant.logoUrl } : {}),
+        ...(config.tenant.timezone ? { timezone: config.tenant.timezone } : {}),
         ...(config.tenant.whatsappPhoneNumberId !== undefined
           ? { whatsappPhoneNumberId: config.tenant.whatsappPhoneNumberId?.trim() || null }
           : {}),
-        contacts: {
-          administrator: config.tenant.administrator ?? null,
-          security: config.tenant.security ?? null,
-        } as Prisma.InputJsonValue,
-        officeHours: (config.tenant.officeHours ?? null) as Prisma.InputJsonValue,
-        bankAccounts: (config.tenant.bankAccounts ?? []) as Prisma.InputJsonValue,
+        ...(hasContacts
+          ? {
+              contacts: {
+                administrator: config.tenant.administrator ?? null,
+                security: config.tenant.security ?? null,
+              } as Prisma.InputJsonValue,
+            }
+          : {}),
+        ...(config.tenant.officeHours !== undefined
+          ? { officeHours: (config.tenant.officeHours ?? null) as Prisma.InputJsonValue }
+          : {}),
+        ...(config.tenant.bankAccounts !== undefined
+          ? { bankAccounts: config.tenant.bankAccounts as Prisma.InputJsonValue }
+          : {}),
       },
       create: {
         id: generateUuidV7(),

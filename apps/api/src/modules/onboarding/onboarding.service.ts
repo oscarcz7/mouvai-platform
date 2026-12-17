@@ -204,6 +204,13 @@ export class OnboardingService {
         code: tenant.code,
         name: rawConfig.tenant?.name?.trim() || tenant.name,
         timezone: rawConfig.tenant?.timezone || tenant.timezone,
+        // Never wipe existing bankAccounts / contacts / officeHours if omitted or empty in an AI draft.
+        ...(Array.isArray(rawConfig.tenant?.bankAccounts) && rawConfig.tenant.bankAccounts.length > 0
+          ? { bankAccounts: rawConfig.tenant.bankAccounts }
+          : { bankAccounts: undefined }),
+        ...(rawConfig.tenant?.administrator ? { administrator: rawConfig.tenant.administrator } : { administrator: undefined }),
+        ...(rawConfig.tenant?.security ? { security: rawConfig.tenant.security } : { security: undefined }),
+        ...(rawConfig.tenant?.officeHours ? { officeHours: rawConfig.tenant.officeHours } : { officeHours: undefined }),
       },
       unitTypes: Array.isArray(rawConfig.unitTypes) ? rawConfig.unitTypes : [],
       cleaningCombos: Array.isArray(rawConfig.cleaningCombos) ? rawConfig.cleaningCombos : [],
