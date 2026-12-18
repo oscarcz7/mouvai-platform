@@ -22,9 +22,15 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
     options?: { timeout?: number; maxWait?: number },
   ): Promise<T> {
-    return this.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${ctx.tenantId}, true)`;
-      return fn(tx);
-    }, options);
+    return this.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.tenant_id', ${ctx.tenantId}, true)`;
+        return fn(tx);
+      },
+      {
+        timeout: options?.timeout ?? 30_000,
+        maxWait: options?.maxWait ?? 10_000,
+      },
+    );
   }
 }

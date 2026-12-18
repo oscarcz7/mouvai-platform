@@ -601,7 +601,7 @@ export class TenantsService {
         amenities: config.amenities.length,
         cleaningCombos: config.cleaningCombos.length,
       };
-    });
+    }, { timeout: 60_000, maxWait: 15_000 });
   }
 
   /**
@@ -765,7 +765,7 @@ export class TenantsService {
       });
 
       return newTenant;
-    });
+    }, { timeout: 60_000, maxWait: 15_000 });
   }
 
   async deleteTenant(tenantId: string, actorId = 'system') {
