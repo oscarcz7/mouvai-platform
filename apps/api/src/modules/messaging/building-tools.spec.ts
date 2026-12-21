@@ -48,7 +48,7 @@ function makeDeps() {
   const visits = {
     registerVisit: async (_ctx: unknown, input: unknown) => {
       visitsCreated.push(input);
-      return { id: 'v1' };
+      return { id: 'v1', passUrl: 'http://localhost:3000/passes/visit/sample-token' };
     },
   };
   const incidents = {
@@ -122,6 +122,7 @@ describe('createBuildingTools', () => {
     const confirmed = await tools2.preempt!('Confirmar', CONFIRM_BUTTON_ID);
     expect(confirmed).toContain('¡Listo, Carlos!');
     expect(confirmed).toContain('Ana López');
+    expect(confirmed).toContain('http://localhost:3000/passes/visit/sample-token');
     expect(visitsCreated).toHaveLength(1);
   });
 

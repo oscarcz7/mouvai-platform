@@ -4,6 +4,13 @@ import type { ReactNode } from 'react';
 import { Check, AlertCircle, Sparkles, X, type LucideIcon } from 'lucide-react';
 
 export { SearchableSelect, type SelectOption, type SearchableSelectProps } from './searchable-select';
+export {
+  TablePagination,
+  usePagination,
+  type PaginationResult,
+  type TablePaginationProps,
+  type UsePaginationOptions,
+} from './table-pagination';
 
 export function ModuleHero({
   eyebrow,
@@ -28,8 +35,10 @@ export function ModuleHero({
         <p>{description}</p>
       </div>
       {actions && <div className="internal-hero-actions">{actions}</div>}
-      <div className="internal-hero-mark" aria-hidden="true">
-        <Icon size={54} strokeWidth={1.2} />
+      <div className="internal-hero-bg" aria-hidden="true">
+        <div className="internal-hero-mark">
+          <Icon size={54} strokeWidth={1.2} />
+        </div>
       </div>
     </header>
   );

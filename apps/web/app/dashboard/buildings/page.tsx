@@ -321,9 +321,13 @@ export default function BuildingsPage() {
   return (
     <section className="internal-page">
       <ModuleHero
-        eyebrow="CARTERA MULTI-EDIFICIO"
-        title="Edificios"
-        description="Administra edificios, datos de administración, seguridad, horarios de atención y cuentas bancarias."
+        eyebrow={isSuperAdmin ? 'CARTERA MULTI-EDIFICIO' : 'MI EDIFICIO'}
+        title={isSuperAdmin ? 'Edificios' : 'Datos del edificio'}
+        description={
+          isSuperAdmin
+            ? 'Administra edificios, datos de administración, seguridad, horarios de atención y cuentas bancarias.'
+            : 'Administra la información general, horarios de atención, seguridad y cuentas bancarias de tu edificio.'
+        }
         icon={Building2}
         actions={
           isSuperAdmin && (

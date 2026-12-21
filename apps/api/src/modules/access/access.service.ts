@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import QRCode from 'qrcode';
@@ -6,11 +6,13 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import {
   generateEmployeeNo,
   generateNumericCardCode,
+  parseScannedQrPayload,
   signPassToken,
   verifyPassToken,
 } from './pass-token.js';
 import { generateGatewayToken, hashGatewayToken, matchesLegacyGatewayToken } from './gateway-auth.js';
 import { assertAmenitiesInTenant } from '../../common/prisma/tenant-refs.js';
+import { VisitsService, type VisitQrVerificationResult } from '../visits/visits.service.js';
 
 export const OPEN_DOOR_REASON_MAX_LENGTH = 500;
 
@@ -74,9 +76,40 @@ function formatDateTimeEc(date: Date, timezone: string): { dateText: string; tim
   return { dateText, timeText };
 }
 
+export type ReservationQrStatus =
+  | 'GRANTED'
+  | 'TOO_EARLY'
+  | 'EXPIRED'
+  | 'REVOKED'
+  | 'NOT_FOUND';
+
+export interface ReservationQrVerificationResult {
+  kind: 'RESERVATION';
+  valid: boolean;
+  status: ReservationQrStatus;
+  message: string;
+  reservationId: string | null;
+  unitNumber: string | null;
+  personName: string | null;
+  amenities: string[];
+  declaredAttendees: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  validFrom: string | null;
+  validTo: string | null;
+  employeeNo: string | null;
+  code: string | null;
+  readers: Array<{ id: string; code: string; name: string; status: string }>;
+}
+
+export type QrVerificationResult = VisitQrVerificationResult | ReservationQrVerificationResult;
+
 @Injectable()
 export class AccessService {
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Optional() @Inject(VisitsService) private readonly visitsService?: VisitsService,
+  ) {}
 
   private async resolveTenantId(tenantIdOrCode: string): Promise<string> {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
@@ -1096,6 +1129,262 @@ export class AccessService {
         inserted++;
       }
       return { inserted };
+    });
+  }
+
+  /**
+   * Unified QR verifier for Garita phone/tablet scanner.
+   * Accepts:
+   * - Visit QR payloads ("MVISIT:<token>" or ".../passes/visit/<token>")
+   * - Reservation QR codes (10-digit card code, employeeNo, or ".../passes/<token>")
+   * Records every verification in AccessEvent so Garita scans appear in the access log.
+   */
+  async verifyQrCode(
+    ctx: TenantContext,
+    input: { code: string; autoCheckIn?: boolean },
+    now: Date = new Date(),
+  ): Promise<QrVerificationResult> {
+    const parsed = parseScannedQrPayload(input.code);
+
+    if (parsed.kind === 'VISIT_TOKEN') {
+      if (!this.visitsService) {
+        throw new DomainError('VISITS_UNAVAILABLE', 'El módulo de visitas no está disponible.', 503);
+      }
+      const result = await this.visitsService.verifyVisitQr(
+        ctx,
+        parsed.token,
+        Boolean(input.autoCheckIn),
+        now,
+      );
+      await this.prisma.withTenant(ctx, async (tx) => {
+        await tx.accessEvent.create({
+          data: {
+            id: generateUuidV7(now.getTime()),
+            tenantId: ctx.tenantId,
+            readerId: null,
+            credentialId: null,
+            employeeNo: result.unitNumber ? `VISITA ${result.unitNumber}` : 'VISITA',
+            credentialCode: result.visitorName ?? 'PASE VISITA',
+            result: result.valid ? 'GRANTED' : 'DENIED',
+            occurredAt: now,
+            rawPayload: {
+              source: 'GARITA_SCANNER',
+              kind: 'VISIT',
+              status: result.status,
+              visitId: result.visitId,
+              actorId: ctx.actorId,
+            },
+          },
+        });
+      });
+      return result;
+    }
+
+    // Reservation pass URL or raw credential code / employeeNo
+    let credentialIdFromToken: string | null = null;
+    if (parsed.kind === 'RESERVATION_TOKEN') {
+      const tokenPayload = verifyPassToken(parsed.token, now.getTime(), { allowExpired: true });
+      if (!tokenPayload || tokenPayload.tid !== ctx.tenantId) {
+        await this.recordGaritaDeniedEvent(ctx, input.code.slice(0, 64), 'NOT_FOUND', now);
+        return {
+          kind: 'RESERVATION',
+          valid: false,
+          status: 'NOT_FOUND',
+          message: 'Pase QR inválido o perteneciente a otro edificio.',
+          reservationId: null,
+          unitNumber: null,
+          personName: null,
+          amenities: [],
+          declaredAttendees: null,
+          startsAt: null,
+          endsAt: null,
+          validFrom: null,
+          validTo: null,
+          employeeNo: null,
+          code: null,
+          readers: [],
+        };
+      }
+      credentialIdFromToken = tokenPayload.cid;
+    }
+
+    const rawCode = parsed.kind === 'CREDENTIAL_CODE' ? parsed.code.trim() : '';
+
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const tenant = await tx.tenant.findUnique({
+        where: { id: ctx.tenantId },
+        select: { timezone: true },
+      });
+      const tz = tenant?.timezone || 'America/Guayaquil';
+
+      const credential = credentialIdFromToken
+        ? await tx.credential.findFirst({
+            where: { id: credentialIdFromToken, tenantId: ctx.tenantId },
+            include: {
+              reservation: {
+                include: {
+                  unit: { select: { number: true } },
+                  person: { select: { fullName: true } },
+                  amenities: { include: { amenity: { select: { name: true } } } },
+                },
+              },
+            },
+          })
+        : await tx.credential.findFirst({
+            where: {
+              tenantId: ctx.tenantId,
+              OR: [{ code: rawCode }, { employeeNo: rawCode.toUpperCase() }],
+            },
+            include: {
+              reservation: {
+                include: {
+                  unit: { select: { number: true } },
+                  person: { select: { fullName: true } },
+                  amenities: { include: { amenity: { select: { name: true } } } },
+                },
+              },
+            },
+          });
+
+      if (!credential || !credential.reservation) {
+        await tx.accessEvent.create({
+          data: {
+            id: generateUuidV7(now.getTime()),
+            tenantId: ctx.tenantId,
+            readerId: null,
+            credentialId: null,
+            employeeNo: null,
+            credentialCode: rawCode.slice(0, 64) || null,
+            result: 'DENIED',
+            occurredAt: now,
+            rawPayload: {
+              source: 'GARITA_SCANNER',
+              kind: 'RESERVATION',
+              status: 'NOT_FOUND',
+              actorId: ctx.actorId,
+            },
+          },
+        });
+        return {
+          kind: 'RESERVATION',
+          valid: false,
+          status: 'NOT_FOUND',
+          message: 'Código QR no encontrado en este edificio.',
+          reservationId: null,
+          unitNumber: null,
+          personName: null,
+          amenities: [],
+          declaredAttendees: null,
+          startsAt: null,
+          endsAt: null,
+          validFrom: null,
+          validTo: null,
+          employeeNo: null,
+          code: null,
+          readers: [],
+        };
+      }
+
+      const res = credential.reservation;
+      const readers =
+        credential.readerIds.length > 0
+          ? await tx.reader.findMany({
+              where: { tenantId: ctx.tenantId, id: { in: credential.readerIds } },
+              select: { id: true, code: true, name: true, status: true },
+            })
+          : [];
+
+      const isRevoked =
+        credential.syncStatus === 'REVOKED' ||
+        credential.syncStatus === 'REVOKE_PENDING' ||
+        res.status === 'CANCELLED' ||
+        res.status === 'EXPIRED';
+
+      let status: ReservationQrStatus = 'GRANTED';
+      let valid = true;
+      let message = 'Acceso autorizado para esta reserva.';
+
+      if (isRevoked) {
+        status = 'REVOKED';
+        valid = false;
+        message = 'Este pase fue revocado o la reserva fue cancelada.';
+      } else if (now < credential.validFrom) {
+        const { timeText } = formatDateTimeEc(credential.validFrom, tz);
+        status = 'TOO_EARLY';
+        valid = false;
+        message = `Aún fuera de horario. Acceso habilitado desde las ${timeText}.`;
+      } else if (now > credential.validTo) {
+        status = 'EXPIRED';
+        valid = false;
+        message = 'El horario de esta reserva ya finalizó.';
+      }
+
+      await tx.accessEvent.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          readerId: null,
+          credentialId: credential.id,
+          employeeNo: credential.employeeNo,
+          credentialCode: credential.code,
+          result: valid ? 'GRANTED' : 'DENIED',
+          occurredAt: now,
+          rawPayload: {
+            source: 'GARITA_SCANNER',
+            kind: 'RESERVATION',
+            status,
+            reservationId: res.id,
+            actorId: ctx.actorId,
+          },
+        },
+      });
+
+      return {
+        kind: 'RESERVATION',
+        valid,
+        status,
+        message,
+        reservationId: res.id,
+        unitNumber: res.unit?.number ?? null,
+        personName: res.person?.fullName ?? null,
+        amenities: res.amenities.map((a) => a.amenity.name),
+        declaredAttendees: res.declaredAttendees,
+        startsAt: res.startsAt.toISOString(),
+        endsAt: res.endsAt.toISOString(),
+        validFrom: credential.validFrom.toISOString(),
+        validTo: credential.validTo.toISOString(),
+        employeeNo: credential.employeeNo,
+        code: credential.code,
+        readers,
+      };
+    });
+  }
+
+  private async recordGaritaDeniedEvent(
+    ctx: TenantContext,
+    code: string,
+    status: string,
+    now: Date,
+  ): Promise<void> {
+    await this.prisma.withTenant(ctx, async (tx) => {
+      await tx.accessEvent.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          readerId: null,
+          credentialId: null,
+          employeeNo: null,
+          credentialCode: code || null,
+          result: 'DENIED',
+          occurredAt: now,
+          rawPayload: {
+            source: 'GARITA_SCANNER',
+            kind: 'RESERVATION',
+            status,
+            actorId: ctx.actorId,
+          },
+        },
+      });
     });
   }
 }

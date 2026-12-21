@@ -22,6 +22,7 @@ import {
   GatewayHeartbeatDto,
   OpenDoorDto,
   UpsertReaderDto,
+  VerifyQrDto,
 } from './dto/access.dto.js';
 
 const MAX_PASS_TOKEN_LENGTH = 2048;
@@ -85,6 +86,16 @@ export class AccessController {
     @Body() body: OpenDoorDto,
   ) {
     return this.accessService.triggerOpenDoor(requireTenant(ctx), id, body?.reason ?? '');
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'GUARD')
+  @Post('verify')
+  @HttpCode(200)
+  verifyQr(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Body() body: VerifyQrDto,
+  ) {
+    return this.accessService.verifyQrCode(requireTenant(ctx), body);
   }
 
   @Roles('SUPERADMIN', 'ADMIN', 'GUARD')

@@ -8,6 +8,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common';
 import { type TenantContext } from '@mouvai/domain';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';
@@ -41,6 +42,15 @@ export class CadastreController {
   @Get('units')
   listUnits(@CurrentTenant() ctx?: TenantContext) {
     return this.cadastreService.listUnits(requireTenant(ctx));
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD')
+  @Get('units/fee-preview')
+  previewAutoMonthlyFee(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Query('areaSqm') areaSqm?: string,
+  ) {
+    return this.cadastreService.previewAutoMonthlyFee(requireTenant(ctx), areaSqm);
   }
 
   @Roles('SUPERADMIN', 'ADMIN', 'ACCOUNTANT', 'GUARD')

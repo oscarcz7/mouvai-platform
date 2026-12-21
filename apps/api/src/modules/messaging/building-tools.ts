@@ -447,7 +447,7 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
         time: string;
       };
       try {
-        await deps.visits.registerVisit(ctx, {
+        const created = await deps.visits.registerVisit(ctx, {
           hostUnitId: resident.unitId,
           visitorName: p.visitorName,
           nationalId: p.nationalId,
@@ -456,7 +456,10 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
           expectedAt: p.expectedAt,
         });
         const greet = firstName ? `¡Listo, ${firstName}! ` : '¡Listo! ';
-        return `${greet}Visita registrada para ${p.visitorName} el ${p.date} a las ${p.time}. Garita ya tiene el aviso.`;
+        const passLine = created?.passUrl
+          ? `\n\nComparte este pase QR con tu invitado para agilizar su ingreso en garita:\n${created.passUrl}`
+          : '';
+        return `${greet}Visita registrada para ${p.visitorName} el ${p.date} a las ${p.time}. Garita ya tiene el aviso.${passLine}`;
       } catch (err) {
         if (err instanceof DomainError) return `No se pudo registrar la visita: ${err.message}`;
         return 'Tuvimos un problema al registrar tu visita. Intenta de nuevo en unos minutos.';

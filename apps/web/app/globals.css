@@ -1147,7 +1147,6 @@ button {
 .internal-hero {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1157,6 +1156,15 @@ button {
   background: linear-gradient(115deg, #f9e8dd 0%, #f6eee5 58%, #e9eee5 100%);
   border: 1px solid #ffffffcc;
   flex-wrap: wrap;
+}
+
+.internal-hero-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: -1;
 }
 
 .internal-hero-copy {
@@ -1199,7 +1207,6 @@ button {
 
 .internal-hero-mark {
   position: absolute;
-  z-index: -1;
   right: 110px;
   bottom: -18px;
   display: grid;
@@ -1380,6 +1387,7 @@ button {
   padding: 10px 16px;
   font-size: 12.5px;
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.16s, opacity 0.16s, transform 0.12s;
@@ -1858,4 +1866,325 @@ button {
     flex-direction: column;
     gap: 12px;
   }
+}
+
+/* Cadastre UX Utilities (Habitat Design) */
+.h-dropdown-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.h-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 205px;
+  z-index: 50;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(32, 28, 22, 0.14), 0 2px 6px rgba(32, 28, 22, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.h-dropdown-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  border-radius: 9px;
+  padding: 9px 11px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transition: background 0.12s;
+}
+
+.h-dropdown-item:hover {
+  background: var(--secondary);
+}
+
+.h-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.h-segmented-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.h-segmented-btn:hover {
+  color: var(--foreground);
+}
+
+.h-segmented-btn-active {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(40, 37, 31, 0.08);
+}
+
+.h-stepper {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.h-step {
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  border-radius: 13px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.h-step:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.h-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex: none;
+}
+
+.h-step-active {
+  border-color: #28251f;
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.h-step-active .h-step-num {
+  background: #28251f;
+  color: #ffffff;
+}
+
+.h-step-done {
+  border-color: #cde4d4;
+  background: #edf5ef;
+  color: #2b6f57;
+}
+
+.h-step-done .h-step-num {
+  background: #39866b;
+  color: #ffffff;
+}
+
+.h-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.h-filter-pill {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.h-filter-pill:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.h-filter-pill-active {
+  background: #f6eee5;
+  border-color: var(--primary);
+  color: var(--accent-foreground);
+  font-weight: 600;
+}
+
+.h-inline-add-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.h-inline-add-pill:hover {
+  background: #f6eee5;
+  border-color: var(--primary);
+  color: var(--accent-foreground);
+}
+
+.h-info-banner {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f6eee5;
+  border: 1px solid var(--border);
+  color: var(--accent-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.h-occupant-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+
+/* Reusable Table Pagination (Habitat Design) */
+.h-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  border-top: 1px solid #f0eee9;
+  background: #faf8f5;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.h-pagination-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.h-pagination-info strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.h-pagination-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.h-pagination-size select {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.h-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.h-pagination-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.h-pagination-btn,
+.h-pagination-page {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background 0.14s, border-color 0.14s, color 0.14s, opacity 0.14s;
+}
+
+.h-pagination-btn {
+  padding: 5px 11px;
+}
+
+.h-pagination-page {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+}
+
+.h-pagination-btn:hover:not(:disabled),
+.h-pagination-page:hover:not(.h-pagination-page-active) {
+  background: var(--secondary);
+}
+
+.h-pagination-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.h-pagination-page-active {
+  background: #28251f;
+  border-color: #28251f;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.h-pagination-ellipsis {
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  user-select: none;
 }

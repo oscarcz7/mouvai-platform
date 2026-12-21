@@ -244,3 +244,14 @@ export class GatewayEventsDto {
   @Type(() => GatewayEventDto)
   events!: GatewayEventDto[];
 }
+
+export class VerifyQrDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2048)
+  code!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoCheckIn?: boolean;
+}

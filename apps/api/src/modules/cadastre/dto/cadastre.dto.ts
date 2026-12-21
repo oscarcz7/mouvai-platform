@@ -36,6 +36,54 @@ const MONTHLY_FEE_MODES = ['AUTO', 'MANUAL'] as const;
 /** Optional, but when present must not be null (the service would crash or write invalid data on null). */
 const IsOptionalNotNull = (): PropertyDecorator => ValidateIf((_o, v) => v !== undefined);
 
+export class CreatePersonDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  fullName!: string;
+
+  /** Min length (5) is enforced by the service (422). */
+  @IsString()
+  @MaxLength(30)
+  nationalId!: string;
+
+  /** Normalized/validated by `normalizeEcuadorPhone` in the service. */
+  @IsString()
+  @MaxLength(30)
+  waPhone!: string;
+
+  @IsOptionalNotNull()
+  @IsEmail()
+  @MaxLength(254)
+  email?: string;
+
+  @IsOptionalNotNull()
+  @IsISO8601()
+  consentAt?: string;
+}
+
+export class InitialOccupancyDto {
+  @ValidateIf((o: InitialOccupancyDto) => o.newPerson === undefined || o.personId !== undefined)
+  @Matches(UUID_RE, { message: 'personId debe ser un UUID' })
+  personId?: string;
+
+  @IsOptionalNotNull()
+  @ValidateNested()
+  @Type(() => CreatePersonDto)
+  newPerson?: CreatePersonDto;
+
+  @IsIn(OCCUPANCY_ROLES)
+  role!: OccupancyRole;
+
+  @IsISO8601()
+  validFrom!: string;
+
+  /** null/undefined = ocupación vigente sin fecha de fin. */
+  @IsOptional()
+  @IsISO8601()
+  validTo?: string | null;
+}
+
 export class CreateUnitDto {
   @IsString()
   @IsNotEmpty()
@@ -68,6 +116,14 @@ export class CreateUnitDto {
   @IsOptionalNotNull()
   @IsIn(MONTHLY_FEE_MODES)
   monthlyFeeMode?: 'AUTO' | 'MANUAL';
+
+  /** Optional occupancies (with existing or new persons) created atomically with the unit. */
+  @IsOptionalNotNull()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => InitialOccupancyDto)
+  initialOccupancies?: InitialOccupancyDto[];
 }
 
 export class UpdateUnitDto {
@@ -116,32 +172,6 @@ export class UpdateUnitDto {
   suspendedUntil?: string | null;
 }
 
-export class CreatePersonDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(200)
-  fullName!: string;
-
-  /** Min length (5) is enforced by the service (422). */
-  @IsString()
-  @MaxLength(30)
-  nationalId!: string;
-
-  /** Normalized/validated by `normalizeEcuadorPhone` in the service. */
-  @IsString()
-  @MaxLength(30)
-  waPhone!: string;
-
-  @IsOptionalNotNull()
-  @IsEmail()
-  @MaxLength(254)
-  email?: string;
-
-  @IsOptionalNotNull()
-  @IsISO8601()
-  consentAt?: string;
-}
-
 export class UpdatePersonDto {
   @IsOptionalNotNull()
   @IsString()
@@ -174,8 +204,14 @@ export class UpdatePersonDto {
 }
 
 export class CreateOccupancyDto {
+  @ValidateIf((o: CreateOccupancyDto) => o.newPerson === undefined || o.personId !== undefined)
   @Matches(UUID_RE, { message: 'personId debe ser un UUID' })
-  personId!: string;
+  personId?: string;
+
+  @IsOptionalNotNull()
+  @ValidateNested()
+  @Type(() => CreatePersonDto)
+  newPerson?: CreatePersonDto;
 
   @Matches(UUID_RE, { message: 'unitId debe ser un UUID' })
   unitId!: string;

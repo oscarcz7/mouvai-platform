@@ -19,6 +19,8 @@ import {
   HabitatToast,
   ModuleHero,
   SearchableSelect,
+  TablePagination,
+  usePagination,
 } from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import {
@@ -403,12 +405,22 @@ export default function BillingPage() {
     );
   });
 
+  const proofsPager = usePagination(filteredProofs, {
+    resetKey: `${proofFilter}|${proofSearch}|${tenantId ?? ''}`,
+  });
+  const statementEntriesPager = usePagination(statement?.entries ?? [], {
+    resetKey: `${statementUnitId}|${tenantId ?? ''}`,
+  });
+  const depositMovementsPager = usePagination(statement?.depositMovements ?? [], {
+    resetKey: `${statementUnitId}|${tenantId ?? ''}`,
+  });
+
   return (
     <section className="internal-page">
       <ModuleHero
         eyebrow="TESORERÍA Y RECAUDACIÓN"
         title="Finanzas y bandeja contable"
-        description="Revisa comprobantes con su imagen adjunta, consulta estados de cuenta por departamento, gestiona garantías y genera alícuotas."
+        description="Revisa comprobantes con su imagen adjunta, consulta estados de cuenta por unidad, gestiona garantías y genera alícuotas."
         icon={Receipt}
         actions={
           <>
@@ -526,7 +538,7 @@ export default function BillingPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredProofs.map((p) => (
+                    {proofsPager.items.map((p) => (
                       <tr
                         key={p.id}
                         onClick={() => setSelected(p)}
@@ -560,6 +572,7 @@ export default function BillingPage() {
                   </tbody>
                 </table>
               )}
+              <TablePagination {...proofsPager.props} itemLabel="comprobantes" />
             </div>
 
             <div className="h-panel">
@@ -776,7 +789,7 @@ export default function BillingPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {statement.entries.map((e) => (
+                        {statementEntriesPager.items.map((e) => (
                           <tr key={e.id}>
                             <td style={{ whiteSpace: 'nowrap', fontSize: '12.5px' }}>
                               {formatDateTimeInZone(e.createdAt, tenantTimezone)}
@@ -808,6 +821,7 @@ export default function BillingPage() {
                       </tbody>
                     </table>
                   )}
+                  <TablePagination {...statementEntriesPager.props} itemLabel="movimientos" />
                 </div>
               ) : (
                 <div className="h-table-wrap">
@@ -826,7 +840,7 @@ export default function BillingPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {statement.depositMovements.map((m) => (
+                        {depositMovementsPager.items.map((m) => (
                           <tr key={m.id}>
                             <td style={{ whiteSpace: 'nowrap', fontSize: '12.5px' }}>
                               {formatDateTimeInZone(m.createdAt, tenantTimezone)}
@@ -848,6 +862,7 @@ export default function BillingPage() {
                       </tbody>
                     </table>
                   )}
+                  <TablePagination {...depositMovementsPager.props} itemLabel="movimientos" />
                 </div>
               )}
             </>

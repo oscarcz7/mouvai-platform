@@ -1,10 +1,50 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DomainError, generateUuidV7, maskNationalId, type TenantContext } from '@mouvai/domain';
 import { calculateParkingOvertime } from '@mouvai/rules';
+import QRCode from 'qrcode';
 import { computeParkingLiveStatus } from './parking-live.js';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { FieldEncryptionService } from '../auth/crypto/field-encryption.service.js';
 import { assertReservationInTenant, assertUnitInTenant } from '../../common/prisma/tenant-refs.js';
+import {
+  buildVisitPassUrl,
+  encodeVisitQrPayload,
+  signVisitPassToken,
+  verifyVisitPassToken,
+} from '../access/pass-token.js';
+
+const VISIT_PASS_VALIDITY_MS = 24 * 60 * 60 * 1000;
+
+function computeVisitValidUntil(expectedAt: Date): Date {
+  return new Date(expectedAt.getTime() + VISIT_PASS_VALIDITY_MS);
+}
+
+export type VisitQrStatus =
+  | 'VALID_PENDING'
+  | 'CHECKED_IN_NOW'
+  | 'ALREADY_CHECKED_IN'
+  | 'ALREADY_CHECKED_OUT'
+  | 'EXPIRED'
+  | 'INVALID';
+
+export interface VisitQrVerificationResult {
+  kind: 'VISIT';
+  valid: boolean;
+  status: VisitQrStatus;
+  message: string;
+  visitId: string | null;
+  visitorName: string | null;
+  nationalId: string | null;
+  unitNumber: string | null;
+  plate: string | null;
+  needsParking: boolean;
+  parkingSpot: number | null;
+  expectedAt: string | null;
+  validUntil: string | null;
+  checkInAt: string | null;
+  checkOutAt: string | null;
+  checkInError?: string;
+}
 
 @Injectable()
 export class VisitsService {
@@ -137,8 +177,306 @@ export class VisitsService {
           after: { hostUnitId: created.hostUnitId, needsParking: created.needsParking },
         },
       });
-      return this.sanitizeVisit(created);
+      const validUntil = computeVisitValidUntil(created.expectedAt);
+      const passToken = signVisitPassToken({
+        vid: created.id,
+        tid: ctx.tenantId,
+        exp: Math.floor(validUntil.getTime() / 1000),
+      });
+      const passUrl = buildVisitPassUrl(passToken);
+      return { ...this.sanitizeVisit(created), passToken, passUrl };
     });
+  }
+
+  private resolveVisitStatus(
+    visit: { checkInAt: Date | null; checkOutAt: Date | null; expectedAt: Date },
+    now: Date,
+  ): { status: 'PENDING' | 'CHECKED_IN' | 'CHECKED_OUT' | 'EXPIRED'; validUntil: Date } {
+    const validUntil = computeVisitValidUntil(visit.expectedAt);
+    if (visit.checkOutAt) return { status: 'CHECKED_OUT', validUntil };
+    if (visit.checkInAt) return { status: 'CHECKED_IN', validUntil };
+    if (now > validUntil) return { status: 'EXPIRED', validUntil };
+    return { status: 'PENDING', validUntil };
+  }
+
+  async getVisitPass(ctx: TenantContext, visitId: string, now: Date = new Date()) {
+    const data = await this.prisma.withTenant(ctx, async (tx) => {
+      const [tenant, visit] = await Promise.all([
+        tx.tenant.findUniqueOrThrow({
+          where: { id: ctx.tenantId },
+          select: { name: true, logoUrl: true, timezone: true },
+        }),
+        tx.visit.findFirst({ where: { id: visitId, tenantId: ctx.tenantId } }),
+      ]);
+      if (!visit) {
+        throw new DomainError('VISIT_NOT_FOUND', 'Visita no encontrada.', 404);
+      }
+      const unit = await tx.unit.findFirst({
+        where: { id: visit.hostUnitId, tenantId: ctx.tenantId },
+        select: { number: true },
+      });
+      return { tenant, visit, unit };
+    });
+
+    const { status, validUntil } = this.resolveVisitStatus(data.visit, now);
+    const passToken = signVisitPassToken({
+      vid: data.visit.id,
+      tid: ctx.tenantId,
+      exp: Math.floor(validUntil.getTime() / 1000),
+    });
+    const passUrl = buildVisitPassUrl(passToken);
+    const qrPayload = encodeVisitQrPayload(passToken);
+    const qrDataUrl = await QRCode.toDataURL(qrPayload, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 360,
+      color: { dark: '#111827', light: '#FFFFFF' },
+    });
+
+    const tz = data.tenant.timezone || 'America/Guayaquil';
+    const dateText = data.visit.expectedAt.toLocaleDateString('es-EC', {
+      timeZone: tz,
+      weekday: 'long',
+      day: '2-digit',
+      month: 'long',
+    });
+    const timeText = data.visit.expectedAt.toLocaleTimeString('es-EC', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const whatsappMessage = [
+      `🎟️ *Pase digital de visita — ${data.tenant.name}*`,
+      `👤 Visitante: ${data.visit.visitorName}`,
+      data.unit ? `🏠 Unidad: ${data.unit.number}` : null,
+      `📅 ${dateText} · ${timeText}`,
+      data.visit.plate ? `🚗 Placa: ${data.visit.plate}` : null,
+      `Presenta este enlace con tu QR en garita para ingresar:`,
+      passUrl,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    return {
+      visitId: data.visit.id,
+      tenantName: data.tenant.name,
+      tenantLogoUrl: data.tenant.logoUrl,
+      timezone: tz,
+      unitNumber: data.unit?.number ?? null,
+      visitorName: data.visit.visitorName,
+      nationalId: data.visit.nationalIdMask,
+      plate: data.visit.plate,
+      needsParking: data.visit.needsParking,
+      parkingSpot: data.visit.parkingSpot,
+      expectedAt: data.visit.expectedAt.toISOString(),
+      validUntil: validUntil.toISOString(),
+      checkInAt: data.visit.checkInAt?.toISOString() ?? null,
+      checkOutAt: data.visit.checkOutAt?.toISOString() ?? null,
+      status,
+      qrDataUrl,
+      passToken,
+      passUrl,
+      whatsappMessage,
+      whatsappUrl: `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`,
+    };
+  }
+
+  async getPublicVisitPass(token: string, now: Date = new Date()) {
+    const payload = verifyVisitPassToken(token, now.getTime(), { allowExpired: true });
+    if (!payload) {
+      throw new DomainError('INVALID_PASS_TOKEN', 'El enlace del pase de visita es inválido.', 401);
+    }
+
+    const ctx: TenantContext = {
+      tenantId: payload.tid,
+      actorType: 'SYSTEM',
+      actorId: 'public-visit-pass',
+      channel: 'DASHBOARD',
+    };
+
+    const data = await this.prisma.withTenant(ctx, async (tx) => {
+      const [tenant, visit] = await Promise.all([
+        tx.tenant.findUnique({
+          where: { id: payload.tid },
+          select: { name: true, logoUrl: true, timezone: true },
+        }),
+        tx.visit.findFirst({ where: { id: payload.vid, tenantId: payload.tid } }),
+      ]);
+      if (!tenant || !visit) {
+        throw new DomainError('VISIT_NOT_FOUND', 'Pase de visita no encontrado.', 404);
+      }
+      const unit = await tx.unit.findFirst({
+        where: { id: visit.hostUnitId, tenantId: payload.tid },
+        select: { number: true },
+      });
+      return { tenant, visit, unit };
+    });
+
+    const { status, validUntil } = this.resolveVisitStatus(data.visit, now);
+    const isUsable = status === 'PENDING' || status === 'CHECKED_IN';
+    const qrDataUrl = isUsable
+      ? await QRCode.toDataURL(encodeVisitQrPayload(token), {
+          errorCorrectionLevel: 'M',
+          margin: 2,
+          width: 380,
+          color: { dark: '#111827', light: '#FFFFFF' },
+        })
+      : null;
+
+    return {
+      tenantName: data.tenant.name,
+      tenantLogoUrl: data.tenant.logoUrl,
+      timezone: data.tenant.timezone || 'America/Guayaquil',
+      unitNumber: data.unit?.number ?? null,
+      visitorName: data.visit.visitorName,
+      nationalId: data.visit.nationalIdMask,
+      plate: data.visit.plate,
+      needsParking: data.visit.needsParking,
+      parkingSpot: data.visit.parkingSpot,
+      expectedAt: data.visit.expectedAt.toISOString(),
+      validUntil: validUntil.toISOString(),
+      checkInAt: data.visit.checkInAt?.toISOString() ?? null,
+      checkOutAt: data.visit.checkOutAt?.toISOString() ?? null,
+      status,
+      isExpired: status === 'EXPIRED',
+      qrDataUrl,
+    };
+  }
+
+  async verifyVisitQr(
+    ctx: TenantContext,
+    token: string,
+    autoCheckIn: boolean = false,
+    now: Date = new Date(),
+  ): Promise<VisitQrVerificationResult> {
+    const payload = verifyVisitPassToken(token, now.getTime(), { allowExpired: true });
+    if (!payload || payload.tid !== ctx.tenantId) {
+      return {
+        kind: 'VISIT',
+        valid: false,
+        status: 'INVALID',
+        message: 'Pase de visita inválido o perteneciente a otro edificio.',
+        visitId: null,
+        visitorName: null,
+        nationalId: null,
+        unitNumber: null,
+        plate: null,
+        needsParking: false,
+        parkingSpot: null,
+        expectedAt: null,
+        validUntil: null,
+        checkInAt: null,
+        checkOutAt: null,
+      };
+    }
+
+    const found = await this.prisma.withTenant(ctx, async (tx) => {
+      const visit = await tx.visit.findFirst({ where: { id: payload.vid, tenantId: ctx.tenantId } });
+      if (!visit) return null;
+      const unit = await tx.unit.findFirst({
+        where: { id: visit.hostUnitId, tenantId: ctx.tenantId },
+        select: { number: true },
+      });
+      return { visit, unitNumber: unit?.number ?? null };
+    });
+
+    if (!found) {
+      return {
+        kind: 'VISIT',
+        valid: false,
+        status: 'INVALID',
+        message: 'La visita asociada a este pase no existe.',
+        visitId: null,
+        visitorName: null,
+        nationalId: null,
+        unitNumber: null,
+        plate: null,
+        needsParking: false,
+        parkingSpot: null,
+        expectedAt: null,
+        validUntil: null,
+        checkInAt: null,
+        checkOutAt: null,
+      };
+    }
+
+    const { visit, unitNumber } = found;
+    const { status, validUntil } = this.resolveVisitStatus(visit, now);
+
+    const base = {
+      kind: 'VISIT' as const,
+      visitId: visit.id,
+      visitorName: visit.visitorName,
+      nationalId: visit.nationalIdMask,
+      unitNumber,
+      plate: visit.plate,
+      needsParking: visit.needsParking,
+      parkingSpot: visit.parkingSpot,
+      expectedAt: visit.expectedAt.toISOString(),
+      validUntil: validUntil.toISOString(),
+      checkInAt: visit.checkInAt?.toISOString() ?? null,
+      checkOutAt: visit.checkOutAt?.toISOString() ?? null,
+    };
+
+    if (status === 'CHECKED_OUT') {
+      return {
+        ...base,
+        valid: false,
+        status: 'ALREADY_CHECKED_OUT',
+        message: 'Esta visita ya registró su salida del edificio.',
+      };
+    }
+
+    if (status === 'CHECKED_IN') {
+      return {
+        ...base,
+        valid: true,
+        status: 'ALREADY_CHECKED_IN',
+        message: 'Visita actualmente dentro del edificio.',
+      };
+    }
+
+    if (status === 'EXPIRED') {
+      return {
+        ...base,
+        valid: false,
+        status: 'EXPIRED',
+        message: 'El pase de visita ha expirado.',
+      };
+    }
+
+    if (autoCheckIn) {
+      try {
+        const checkedIn = await this.checkIn(ctx, visit.id, undefined, now);
+        return {
+          ...base,
+          valid: true,
+          status: 'CHECKED_IN_NOW',
+          message: checkedIn.parkingSpot
+            ? `Entrada registrada · Puesto de parqueadero #${checkedIn.parkingSpot} asignado.`
+            : 'Entrada registrada correctamente.',
+          parkingSpot: checkedIn.parkingSpot,
+          checkInAt: checkedIn.checkInAt ? new Date(checkedIn.checkInAt).toISOString() : now.toISOString(),
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'No se pudo completar el check-in automático.';
+        return {
+          ...base,
+          valid: true,
+          status: 'VALID_PENDING',
+          message: 'Pase válido, pero requiere ingreso manual.',
+          checkInError: reason,
+        };
+      }
+    }
+
+    return {
+      ...base,
+      valid: true,
+      status: 'VALID_PENDING',
+      message: 'Pase de visita válido. Listo para registrar entrada.',
+    };
   }
 
   private sanitizeVisit<T extends { nationalIdEnc?: unknown; nationalIdMask: string }>(visit: T) {

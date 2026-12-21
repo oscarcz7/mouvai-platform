@@ -41,6 +41,13 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: '/:path*', headers: securityHeaders },
+      // Allow rear/front camera strictly on Garita console for QR validation (least privilege).
+      {
+        source: '/dashboard/garita',
+        headers: [
+          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=(), payment=()' },
+        ],
+      },
       // One-time / signed tokens travel in these URLs: never leak them via Referer, never index.
       {
         source: '/(reset-password|accept-invite|passes/.*)',

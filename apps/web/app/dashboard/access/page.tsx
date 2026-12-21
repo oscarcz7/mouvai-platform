@@ -3,7 +3,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, Copy, DoorOpen, KeyRound, Plus, QrCode, Radio, RefreshCw, Trash2 } from 'lucide-react';
 import { StatusBadge } from '@mouvai/ui';
-import { DomainTag, HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  DomainTag,
+  HabitatDrawer,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import { getGatewayCommandMeta, READER_STATUS_LABELS } from '../../../lib/labels';
 import { formatDateTimeInZone } from '../../../lib/zoned-time';
@@ -253,16 +261,19 @@ export default function AccessControlPage() {
   }
 
   const amenityNameById = new Map(amenities.map((a) => [a.id, a.name]));
+  const readersPager = usePagination(readers, { resetKey: tenantId ?? '' });
+  const commandsPager = usePagination(commands, { resetKey: tenantId ?? '' });
+  const eventsPager = usePagination(events, { resetKey: tenantId ?? '' });
 
   return (
     <section className="internal-page">
       <ModuleHero
-        eyebrow="CONTROL DE ACCESO HIKVISION"
-        title="Lectores QR y cola Edge Gateway"
-        description="Registra las IPs de los lectores DS-K1T344EBFWX-E1, monitorea comandos ISAPI (altas/revocaciones QR) y revisa lecturas en vivo."
+        eyebrow="CONTROL DE ACCESO"
+        title="Accesos QR y lectores"
+        description="Configura los lectores QR de cada puerta, supervisa el envío de permisos y consulta el historial de entradas."
         icon={QrCode}
         actions={
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <>
             <button type="button" className="h-btn-outline" onClick={() => void loadData()}>
               <RefreshCw size={14} /> Actualizar
             </button>
@@ -275,7 +286,7 @@ export default function AccessControlPage() {
                   setRotateConfirmOpen(true);
                 }}
               >
-                <KeyRound size={14} /> Rotar token del gateway
+                <KeyRound size={14} /> Renovar clave de conexión
               </button>
             )}
             {canManage && (
@@ -283,7 +294,7 @@ export default function AccessControlPage() {
                 <Plus size={15} /> Nuevo lector
               </button>
             )}
-          </div>
+          </>
         }
       />
 
@@ -328,7 +339,7 @@ export default function AccessControlPage() {
                 </td>
               </tr>
             ) : (
-              readers.map((r) => (
+              readersPager.items.map((r) => (
                 <tr key={r.id}>
                   <td>
                     <div style={{ fontWeight: 600 }}>{r.name}</div>
@@ -388,6 +399,7 @@ export default function AccessControlPage() {
             )}
           </tbody>
         </table>
+        <TablePagination {...readersPager.props} itemLabel="lectores" />
       </div>
 
       {/* Gateway Commands Queue */}
@@ -410,7 +422,7 @@ export default function AccessControlPage() {
                 </td>
               </tr>
             ) : (
-              commands.map((c) => {
+              commandsPager.items.map((c) => {
                 const cmdMeta = getGatewayCommandMeta(c.type);
                 return (
                   <tr key={c.id}>
@@ -436,6 +448,7 @@ export default function AccessControlPage() {
             )}
           </tbody>
         </table>
+        <TablePagination {...commandsPager.props} itemLabel="comandos" />
       </div>
 
       <div className="h-table-wrap">
@@ -460,12 +473,12 @@ export default function AccessControlPage() {
                 </td>
               </tr>
             ) : (
-              events.map((ev) => (
+              eventsPager.items.map((ev) => (
                 <tr key={ev.id}>
                   <td style={{ fontSize: '12.5px', whiteSpace: 'nowrap' }}>
                     {formatDateTimeInZone(ev.occurredAt, tenantTimezone)}
                   </td>
-                  <td>{ev.reader ? `${ev.reader.name} (${ev.reader.code})` : '—'}</td>
+                  <td>{ev.reader ? `${ev.reader.name} (${ev.reader.code})` : 'Escáner Garita'}</td>
                   <td style={{ fontFamily: 'ui-monospace, monospace', fontSize: '12.5px' }}>
                     {ev.employeeNo ?? ev.credentialCode ?? '—'}
                   </td>
@@ -477,6 +490,7 @@ export default function AccessControlPage() {
             )}
           </tbody>
         </table>
+        <TablePagination {...eventsPager.props} itemLabel="lecturas" />
       </div>
 
       <HabitatDrawer

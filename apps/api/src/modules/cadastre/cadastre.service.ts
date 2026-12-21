@@ -15,6 +15,22 @@ import { FieldEncryptionService } from '../auth/crypto/field-encryption.service.
 import { computeAutoMonthlyFeeCents, resolveUnitMonthlyFee } from './monthly-fee.js';
 import { assertPersonInTenant, assertUnitInTenant, assertUnitTypeInTenant } from '../../common/prisma/tenant-refs.js';
 
+export interface CreatePersonInput {
+  fullName: string;
+  nationalId: string;
+  waPhone: string;
+  email?: string;
+  consentAt?: string;
+}
+
+export interface InitialOccupancyInput {
+  personId?: string;
+  newPerson?: CreatePersonInput;
+  role: OccupancyRole;
+  validFrom: string;
+  validTo?: string | null;
+}
+
 export interface ImportRowInput {
   unitNumber: string;
   floor: number;
@@ -173,6 +189,130 @@ export class CadastreService {
     });
   }
 
+  async previewAutoMonthlyFee(ctx: TenantContext, areaSqmRaw?: string) {
+    let areaSqm: number | null = null;
+    if (areaSqmRaw !== undefined && areaSqmRaw.trim() !== '') {
+      const parsed = Number(areaSqmRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new DomainError('INVALID_AREA', 'El metraje no puede ser negativo.', 422);
+      }
+      areaSqm = parsed;
+    }
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const settings = await tx.tenantSettings.findUnique({
+        where: { tenantId: ctx.tenantId },
+        select: { monthlyFeePerSqmCents: true },
+      });
+      const feePerSqmCents = settings?.monthlyFeePerSqmCents ?? 0;
+      return {
+        areaSqm,
+        feePerSqmCents,
+        autoMonthlyFeeCents: computeAutoMonthlyFeeCents(areaSqm, feePerSqmCents),
+      };
+    });
+  }
+
+  private async createPersonInTx(
+    tx: Prisma.TransactionClient,
+    ctx: TenantContext,
+    input: CreatePersonInput,
+  ) {
+    const waPhone = normalizeEcuadorPhone(input.waPhone);
+    const cleanNationalId = input.nationalId.trim();
+    if (cleanNationalId.length < 5) {
+      throw new DomainError('INVALID_NATIONAL_ID', 'Cédula o pasaporte inválido.', 422);
+    }
+
+    const duplicatePhone = await tx.person.findUnique({
+      where: { tenantId_waPhone: { tenantId: ctx.tenantId, waPhone } },
+    });
+    if (duplicatePhone) {
+      throw new DomainError(
+        'PHONE_ALREADY_ASSIGNED',
+        'Ese número de WhatsApp ya está asignado a otra persona en este edificio.',
+        409,
+      );
+    }
+
+    const created = await tx.person.create({
+      data: {
+        id: generateUuidV7(),
+        tenantId: ctx.tenantId,
+        fullName: input.fullName.trim(),
+        nationalIdEnc: this.encryption.encrypt(cleanNationalId),
+        nationalIdHash: this.encryption.hashNationalId(cleanNationalId),
+        nationalIdMask: maskNationalId(cleanNationalId),
+        waPhone,
+        email: input.email?.trim().toLowerCase(),
+        consentAt: input.consentAt ? new Date(input.consentAt) : null,
+      },
+    });
+
+    await this.recordAudit(tx, ctx, 'PERSON_CREATED', 'Person', created.id, null, {
+      id: created.id,
+      fullName: created.fullName,
+      nationalIdMask: created.nationalIdMask,
+      waPhone: created.waPhone,
+    });
+
+    return {
+      id: created.id,
+      fullName: created.fullName,
+      nationalId: created.nationalIdMask,
+      waPhone: created.waPhone,
+      email: created.email,
+      consentAt: created.consentAt,
+      isActive: created.isActive,
+    };
+  }
+
+  private async createOccupancyInTx(
+    tx: Prisma.TransactionClient,
+    ctx: TenantContext,
+    input: InitialOccupancyInput & { unitId: string },
+  ) {
+    const validFrom = new Date(input.validFrom);
+    const validTo = input.validTo ? new Date(input.validTo) : null;
+    if (validTo && validTo <= validFrom) {
+      throw new DomainError(
+        'INVALID_OCCUPANCY_DATES',
+        'La fecha de fin debe ser posterior a la fecha de inicio.',
+        422,
+      );
+    }
+
+    if (Boolean(input.personId) === Boolean(input.newPerson)) {
+      throw new DomainError(
+        'OCCUPANCY_PERSON_REQUIRED',
+        'Indica una persona existente o registra una persona nueva (no ambos).',
+        422,
+      );
+    }
+
+    let resolvedPersonId: string;
+    if (input.newPerson) {
+      const createdPerson = await this.createPersonInTx(tx, ctx, input.newPerson);
+      resolvedPersonId = createdPerson.id;
+    } else {
+      resolvedPersonId = input.personId!;
+      await assertPersonInTenant(tx, ctx.tenantId, resolvedPersonId);
+    }
+
+    const created = await tx.occupancy.create({
+      data: {
+        id: generateUuidV7(),
+        tenantId: ctx.tenantId,
+        personId: resolvedPersonId,
+        unitId: input.unitId,
+        role: input.role,
+        validFrom,
+        validTo,
+      },
+    });
+    await this.recordAudit(tx, ctx, 'OCCUPANCY_CREATED', 'Occupancy', created.id, null, created);
+    return created;
+  }
+
   async createUnit(
     ctx: TenantContext,
     input: {
@@ -183,6 +323,7 @@ export class CadastreService {
       bedrooms?: number;
       monthlyFeeCents?: number;
       monthlyFeeMode?: 'AUTO' | 'MANUAL';
+      initialOccupancies?: InitialOccupancyInput[];
     },
   ) {
     assertFeeInput(input);
@@ -229,7 +370,18 @@ export class CadastreService {
         },
       });
       await this.recordAudit(tx, ctx, 'UNIT_CREATED', 'Unit', created.id, null, created);
-      return created;
+
+      const createdOccupancies = [];
+      for (const occ of input.initialOccupancies ?? []) {
+        createdOccupancies.push(
+          await this.createOccupancyInTx(tx, ctx, {
+            ...occ,
+            unitId: created.id,
+          }),
+        );
+      }
+
+      return createdOccupancies.length > 0 ? { ...created, occupancies: createdOccupancies } : created;
     });
   }
 
@@ -371,6 +523,12 @@ export class CadastreService {
     return this.prisma.withTenant(ctx, async (tx) => {
       const rows = await tx.person.findMany({
         where: { tenantId: ctx.tenantId },
+        include: {
+          occupancies: {
+            include: { unit: { select: { id: true, number: true, floor: true } } },
+            orderBy: { validFrom: 'desc' },
+          },
+        },
         orderBy: { fullName: 'asc' },
       });
       return rows.map((p) => ({
@@ -381,69 +539,19 @@ export class CadastreService {
         email: p.email,
         consentAt: p.consentAt,
         isActive: p.isActive,
+        occupancies: p.occupancies.map((o) => ({
+          id: o.id,
+          role: o.role,
+          validFrom: o.validFrom,
+          validTo: o.validTo,
+          unit: o.unit,
+        })),
       }));
     });
   }
 
-  async createPerson(
-    ctx: TenantContext,
-    input: {
-      fullName: string;
-      nationalId: string;
-      waPhone: string;
-      email?: string;
-      consentAt?: string;
-    },
-  ) {
-    const waPhone = normalizeEcuadorPhone(input.waPhone);
-    const cleanNationalId = input.nationalId.trim();
-    if (cleanNationalId.length < 5) {
-      throw new DomainError('INVALID_NATIONAL_ID', 'Cédula o pasaporte inválido.', 422);
-    }
-
-    return this.prisma.withTenant(ctx, async (tx) => {
-      const duplicatePhone = await tx.person.findUnique({
-        where: { tenantId_waPhone: { tenantId: ctx.tenantId, waPhone } },
-      });
-      if (duplicatePhone) {
-        throw new DomainError(
-          'PHONE_ALREADY_ASSIGNED',
-          'Ese número de WhatsApp ya está asignado a otra persona en este edificio.',
-          409,
-        );
-      }
-
-      const created = await tx.person.create({
-        data: {
-          id: generateUuidV7(),
-          tenantId: ctx.tenantId,
-          fullName: input.fullName.trim(),
-          nationalIdEnc: this.encryption.encrypt(cleanNationalId),
-          nationalIdHash: this.encryption.hashNationalId(cleanNationalId),
-          nationalIdMask: maskNationalId(cleanNationalId),
-          waPhone,
-          email: input.email?.trim().toLowerCase(),
-          consentAt: input.consentAt ? new Date(input.consentAt) : null,
-        },
-      });
-
-      await this.recordAudit(tx, ctx, 'PERSON_CREATED', 'Person', created.id, null, {
-        id: created.id,
-        fullName: created.fullName,
-        nationalIdMask: created.nationalIdMask,
-        waPhone: created.waPhone,
-      });
-
-      return {
-        id: created.id,
-        fullName: created.fullName,
-        nationalId: created.nationalIdMask,
-        waPhone: created.waPhone,
-        email: created.email,
-        consentAt: created.consentAt,
-        isActive: created.isActive,
-      };
-    });
+  async createPerson(ctx: TenantContext, input: CreatePersonInput) {
+    return this.prisma.withTenant(ctx, (tx) => this.createPersonInTx(tx, ctx, input));
   }
 
   async updatePerson(
@@ -540,40 +648,13 @@ export class CadastreService {
 
   async createOccupancy(
     ctx: TenantContext,
-    input: {
-      personId: string;
+    input: InitialOccupancyInput & {
       unitId: string;
-      role: OccupancyRole;
-      validFrom: string;
-      validTo?: string | null;
     },
   ) {
-    const validFrom = new Date(input.validFrom);
-    const validTo = input.validTo ? new Date(input.validTo) : null;
-    if (validTo && validTo <= validFrom) {
-      throw new DomainError(
-        'INVALID_OCCUPANCY_DATES',
-        'La fecha de fin debe ser posterior a la fecha de inicio.',
-        422,
-      );
-    }
-
     return this.prisma.withTenant(ctx, async (tx) => {
       await assertUnitInTenant(tx, ctx.tenantId, input.unitId);
-      await assertPersonInTenant(tx, ctx.tenantId, input.personId);
-      const created = await tx.occupancy.create({
-        data: {
-          id: generateUuidV7(),
-          tenantId: ctx.tenantId,
-          personId: input.personId,
-          unitId: input.unitId,
-          role: input.role,
-          validFrom,
-          validTo,
-        },
-      });
-      await this.recordAudit(tx, ctx, 'OCCUPANCY_CREATED', 'Occupancy', created.id, null, created);
-      return created;
+      return this.createOccupancyInTx(tx, ctx, input);
     });
   }
 

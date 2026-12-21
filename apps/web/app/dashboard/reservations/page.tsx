@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Ban, CalendarDays, Check, Pencil, Plus, QrCode, Search, Sparkles, X } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
-import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  HabitatDrawer,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { QrTicketDrawer } from '../../../components/qr-ticket-drawer';
 import { useDashboard } from '../../../lib/dashboard-context';
 import {
@@ -347,13 +354,36 @@ export default function ReservationsPage() {
   const pendingCount = rows.filter(
     (r) => r.status === 'PENDING_PAYMENT' || r.status === 'PENDING_APPROVAL' || r.status === 'IN_REVIEW',
   ).length;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredRows = rows.filter((r) => {
+    if (statusFilter === 'CONFIRMED' && r.status !== 'CONFIRMED') return false;
+    if (
+      statusFilter === 'PENDING' &&
+      r.status !== 'PENDING_PAYMENT' &&
+      r.status !== 'PENDING_APPROVAL' &&
+      r.status !== 'IN_REVIEW'
+    ) {
+      return false;
+    }
+    if (statusFilter === 'CANCELLED' && r.status !== 'CANCELLED' && r.status !== 'REJECTED') {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    const areaText = r.amenities.map((a) => a.amenity.name).join(' ').toLowerCase();
+    const unitText = (r.unit?.number ?? '').toLowerCase();
+    const personText = (r.person?.fullName ?? '').toLowerCase();
+    return areaText.includes(normalizedQuery) || unitText.includes(normalizedQuery) || personText.includes(normalizedQuery);
+  });
+  const reservationsPager = usePagination(filteredRows, {
+    resetKey: `${statusFilter}|${normalizedQuery}|${tenantId ?? ''}`,
+  });
 
   return (
     <section className="internal-page">
       <ModuleHero
         eyebrow="ÁREAS COMUNALES"
-        title="Reservas y agenda de áreas"
-        description="Simulación en vivo de reglas y tarifas, combos de limpieza y bloqueo de cupos en tiempo real."
+        title="Reservas de áreas comunales"
+        description="Crea, aprueba, edita o cancela reservas de residentes y bloquea horarios por mantenimiento o eventos."
         icon={CalendarDays}
         actions={
           canManage && (
@@ -367,7 +397,7 @@ export default function ReservationsPage() {
                   setBlockDrawerOpen(true);
                 }}
               >
-                <Ban size={14} /> Bloqueo admin
+                <Ban size={14} /> Bloquear área
               </button>
               <button
                 type="button"
@@ -402,39 +432,13 @@ export default function ReservationsPage() {
         </article>
       </div>
 
-      {(() => {
-        const q = searchQuery.trim().toLowerCase();
-        const filteredRows = rows.filter((r) => {
-          if (statusFilter === 'CONFIRMED' && r.status !== 'CONFIRMED') return false;
-          if (
-            statusFilter === 'PENDING' &&
-            r.status !== 'PENDING_PAYMENT' &&
-            r.status !== 'PENDING_APPROVAL' &&
-            r.status !== 'IN_REVIEW'
-          ) {
-            return false;
-          }
-          if (statusFilter === 'CANCELLED' && r.status !== 'CANCELLED' && r.status !== 'REJECTED') {
-            return false;
-          }
-          if (!q) return true;
-          const areaText = r.amenities.map((a) => a.amenity.name).join(' ').toLowerCase();
-          const unitText = (r.unit?.number ?? '').toLowerCase();
-          const personText = (r.person?.fullName ?? '').toLowerCase();
-          return areaText.includes(q) || unitText.includes(q) || personText.includes(q);
-        });
-
-        if (rows.length === 0) {
-          return (
-            <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
-              Aún no hay reservas registradas en este edificio.
-            </div>
-          );
-        }
-
-        return (
-          <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+      {rows.length === 0 ? (
+        <div className="h-panel" style={{ color: 'var(--muted-foreground)', fontSize: '13.5px' }}>
+          Aún no hay reservas registradas en este edificio.
+        </div>
+      ) : (
+        <>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 {(
                   [
@@ -488,7 +492,7 @@ export default function ReservationsPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredRows.map((r) => (
+                    reservationsPager.items.map((r) => (
                 <tr key={r.id}>
                   <td style={{ fontWeight: 600 }}>{r.amenities.map((a) => a.amenity.name).join(' + ')}</td>
                   <td>
@@ -568,10 +572,10 @@ export default function ReservationsPage() {
                   )}
                 </tbody>
               </table>
+              <TablePagination {...reservationsPager.props} itemLabel="reservas" />
             </div>
           </>
-        );
-      })()}
+      )}
 
       <HabitatDrawer
         open={drawerOpen}

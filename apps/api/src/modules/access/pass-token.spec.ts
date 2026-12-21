@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  encodeVisitQrPayload,
   generateEmployeeNo,
   generateNumericCardCode,
+  parseScannedQrPayload,
   signPassToken,
+  signVisitPassToken,
   verifyPassToken,
+  verifyVisitPassToken,
 } from './pass-token.js';
 
 describe('pass-token & Hikvision credential helpers', () => {
@@ -43,5 +47,52 @@ describe('pass-token & Hikvision credential helpers', () => {
       exp: Math.floor(Date.now() / 1000) - 60,
     });
     expect(verifyPassToken(expired)).toBeNull();
+    expect(verifyPassToken(expired, Date.now(), { allowExpired: true })).not.toBeNull();
+  });
+
+  it('signs and verifies visit pass tokens without cross-accepting reservation tokens', () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const visitToken = signVisitPassToken({
+      vid: '01950000-0000-7000-8000-000000000010',
+      tid: '01950000-0000-7000-8000-000000000020',
+      exp,
+    });
+    const resToken = signPassToken({
+      cid: '01950000-0000-7000-8000-000000000030',
+      tid: '01950000-0000-7000-8000-000000000020',
+      exp,
+    });
+
+    const verifiedVisit = verifyVisitPassToken(visitToken);
+    expect(verifiedVisit?.vid).toBe('01950000-0000-7000-8000-000000000010');
+    expect(verifyPassToken(visitToken)).toBeNull();
+    expect(verifyVisitPassToken(resToken)).toBeNull();
+
+    const expiredVisit = signVisitPassToken({
+      vid: '01950000-0000-7000-8000-000000000010',
+      tid: '01950000-0000-7000-8000-000000000020',
+      exp: Math.floor(Date.now() / 1000) - 10,
+    });
+    expect(verifyVisitPassToken(expiredVisit)).toBeNull();
+    expect(verifyVisitPassToken(expiredVisit, Date.now(), { allowExpired: true })?.vid).toBe(
+      '01950000-0000-7000-8000-000000000010',
+    );
+
+    expect(parseScannedQrPayload(encodeVisitQrPayload(visitToken))).toEqual({
+      kind: 'VISIT_TOKEN',
+      token: visitToken,
+    });
+    expect(parseScannedQrPayload(`https://app.mouvai.com/passes/visit/${visitToken}`)).toEqual({
+      kind: 'VISIT_TOKEN',
+      token: visitToken,
+    });
+    expect(parseScannedQrPayload(`https://app.mouvai.com/passes/${resToken}`)).toEqual({
+      kind: 'RESERVATION_TOKEN',
+      token: resToken,
+    });
+    expect(parseScannedQrPayload('4829103847')).toEqual({
+      kind: 'CREDENTIAL_CODE',
+      code: '4829103847',
+    });
   });
 });

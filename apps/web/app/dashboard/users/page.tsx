@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Trash2, UserCog } from 'lucide-react';
 import { StatusBadge } from '@mouvai/ui';
-import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  HabitatDrawer,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { ApiClientError, authApi, type StaffProfile, type StaffTenant } from '../../../lib/api/auth';
 import { useDashboard } from '../../../lib/dashboard-context';
 
@@ -53,6 +60,8 @@ export default function StaffUsersPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const usersPager = usePagination(users);
 
   function openInvite() {
     setEditing(null);
@@ -145,8 +154,8 @@ export default function StaffUsersPage() {
         title={isSuperAdmin ? 'Administradores y usuarios' : 'Equipo de mis edificios'}
         description={
           isSuperAdmin
-            ? 'Asigna edificios a los Administradores, edita sus accesos o desactívalos.'
-            : 'Edita los accesos de Contadores y Guardias de los edificios que administras, o desactívalos.'
+            ? 'Invita administradores, asigna sus edificios, edita accesos o desactívalos.'
+            : 'Invita, edita accesos o desactiva a los contadores y guardias de los edificios que administras.'
         }
         icon={UserCog}
         actions={
@@ -189,7 +198,7 @@ export default function StaffUsersPage() {
                   </td>
                 </tr>
               ) : (
-                users.map((u) => (
+                usersPager.items.map((u) => (
                   <tr key={u.id}>
                     <td style={{ fontWeight: 600 }}>{u.fullName}</td>
                     <td>{u.email}</td>
@@ -243,6 +252,7 @@ export default function StaffUsersPage() {
               )}
             </tbody>
           </table>
+          <TablePagination {...usersPager.props} itemLabel="usuarios" />
         </div>
       )}
 

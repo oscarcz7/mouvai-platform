@@ -8,6 +8,7 @@ import {
   GatewayHeartbeatDto,
   OpenDoorDto,
   UpsertReaderDto,
+  VerifyQrDto,
   isForbiddenReaderIp,
 } from './access.dto.js';
 
@@ -137,5 +138,12 @@ describe('Gateway DTOs (payloads from apps/gateway/src/index.ts)', () => {
     expect(await errors(GatewayEventsDto, { events: [{ ...event, occurredAt: 'ayer' }] })).not.toHaveLength(0);
     expect(await errors(GatewayEventsDto, { events: 'nope' })).not.toHaveLength(0);
     expect(await errors(GatewayEventsDto, { events: Array.from({ length: 501 }, () => event) })).not.toHaveLength(0);
+  });
+
+  it('VerifyQrDto validates code and optional autoCheckIn flag', async () => {
+    expect(await errors(VerifyQrDto, { code: '4829103847' })).toHaveLength(0);
+    expect(await errors(VerifyQrDto, { code: 'MVISIT:abc.def', autoCheckIn: true })).toHaveLength(0);
+    expect(await errors(VerifyQrDto, { code: '' })).not.toHaveLength(0);
+    expect(await errors(VerifyQrDto, { code: '4829103847', autoCheckIn: 'yes' })).not.toHaveLength(0);
   });
 });

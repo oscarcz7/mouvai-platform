@@ -389,7 +389,7 @@ async function main() {
         dbAreaSqm: round2(dbAreaAgg._sum.areaSqm ?? 0),
         dbMonthlyFeeCents: dbAreaAgg._sum.monthlyFeeCents ?? 0,
       };
-    });
+    }, { timeout: 180_000, maxWait: 20_000 });
 
     process.stdout.write(`\n=== Resultado de migración en BD ===\n`);
     process.stdout.write(

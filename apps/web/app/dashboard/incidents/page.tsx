@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Plus, Trash2, Wrench } from 'lucide-react';
 import { StatusBadge } from '@mouvai/ui';
-import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  HabitatDrawer,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 
 interface TicketRow {
@@ -77,17 +84,18 @@ export default function IncidentsPage() {
 
   const openCount = tickets.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS').length;
   const highCount = tickets.filter((t) => t.urgency === 'HIGH' || t.urgency === 'EMERGENCY').length;
+  const ticketsPager = usePagination(tickets, { resetKey: tenantId ?? '' });
 
   return (
     <section className="internal-page">
       <ModuleHero
-        eyebrow="MANTENIMIENTO Y PQRS"
+        eyebrow="MANTENIMIENTO Y REPORTES"
         title="Incidencias"
-        description="Reportes con detección automática de duplicados en ventana de 48 horas y trazabilidad de cierre."
+        description="Registra, prioriza y da seguimiento a los reportes de mantenimiento del edificio hasta su cierre."
         icon={Wrench}
         actions={
           <button type="button" className="h-btn-dark" onClick={() => setDrawerOpen(true)}>
-            <Plus size={15} /> Nuevo ticket
+            <Plus size={15} /> Nueva incidencia
           </button>
         }
       />
@@ -130,7 +138,7 @@ export default function IncidentsPage() {
               </tr>
             </thead>
             <tbody>
-              {tickets.map((t) => {
+              {ticketsPager.items.map((t) => {
                 const urg = URGENCY_META[t.urgency] ?? URGENCY_META.MEDIUM!;
                 return (
                   <tr key={t.id}>
@@ -185,6 +193,7 @@ export default function IncidentsPage() {
               })}
             </tbody>
           </table>
+          <TablePagination {...ticketsPager.props} itemLabel="incidencias" />
         </div>
       )}
 

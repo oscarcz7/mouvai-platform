@@ -1,11 +1,20 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Car, Clock, LogIn, LogOut, Plus, Search, Shield, UserPlus } from 'lucide-react';
+import { Car, Clock, LogIn, LogOut, Plus, QrCode, Search, Shield, UserPlus } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
-import { HabitatDrawer, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  HabitatDrawer,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { useDashboard } from '../../../lib/dashboard-context';
 import { formatTimeInZone } from '../../../lib/zoned-time';
+import { QrScannerDrawer } from './qr-scanner-drawer';
+import { VisitPassDrawer } from './visit-pass-drawer';
 
 interface ParkingLive {
   minutesParked: number;
@@ -81,6 +90,8 @@ export default function GaritaConsolePage() {
   const [activeReservations, setActiveReservations] = useState<ActiveReservationOption[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [passVisitId, setPassVisitId] = useState<string | null>(null);
   const [undeclaredOpen, setUndeclaredOpen] = useState(false);
   const [undeclaredReservationId, setUndeclaredReservationId] = useState('');
   const [undeclaredCount, setUndeclaredCount] = useState('1');
@@ -170,10 +181,13 @@ export default function GaritaConsolePage() {
       setNationalId('');
       setPlate('');
       setDrawerOpen(false);
+      if (!immediateCheckIn && created?.id) {
+        setPassVisitId(created.id);
+      }
       setToast(
         immediateCheckIn
           ? 'Visita registrada y marcada como ingresada.'
-          : 'Visita pre-registrada en la lista de espera.',
+          : 'Visita pre-registrada. Ya puedes compartir su pase QR.',
       );
     });
   }
@@ -226,10 +240,13 @@ export default function GaritaConsolePage() {
           (v.plate ?? '').toLowerCase().includes(normalizedQuery),
       )
     : visits;
+  const visitsPager = usePagination(filteredVisits, {
+    resetKey: `${normalizedQuery}|${tenantId ?? ''}`,
+  });
   const description =
     parkingStatus?.configured && parkingStatus.freeMinutes !== null
-      ? `Modo tablet táctil: tiempo de parqueaderos de visitas (alerta ${parkingStatus.alertMarginMinutes ?? 0} min antes de terminar el tiempo gratuito de ${formatMinutes(parkingStatus.freeMinutes)}).`
-      : 'Modo tablet táctil: registro de visitas. Configura los parqueaderos de visitas en Configuración → Parqueaderos.';
+      ? `Modo tablet táctil: valida pases QR de visitas y reservas, y controla parqueaderos (alerta ${parkingStatus.alertMarginMinutes ?? 0} min antes de vencer los ${formatMinutes(parkingStatus.freeMinutes)} gratis).`
+      : 'Modo tablet táctil: valida pases QR de visitas y reservas, y registra ingresos en recepción.';
 
   return (
     <section className="internal-page" style={{ fontSize: '15px' }}>
@@ -239,7 +256,7 @@ export default function GaritaConsolePage() {
         description={description}
         icon={Shield}
         actions={
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <>
             <button
               type="button"
               className="h-btn-outline"
@@ -255,6 +272,14 @@ export default function GaritaConsolePage() {
             </button>
             <button
               type="button"
+              className="h-btn-primary"
+              style={{ minHeight: '44px', padding: '0 18px', fontSize: '14px' }}
+              onClick={() => setScannerOpen(true)}
+            >
+              <QrCode size={16} /> Escanear QR
+            </button>
+            <button
+              type="button"
               className="h-btn-dark"
               style={{ minHeight: '44px', padding: '0 20px', fontSize: '14px' }}
               onClick={() => {
@@ -265,7 +290,7 @@ export default function GaritaConsolePage() {
             >
               <Plus size={16} /> Registrar visita
             </button>
-          </div>
+          </>
         }
       />
 
@@ -383,7 +408,7 @@ export default function GaritaConsolePage() {
                 </td>
               </tr>
             ) : (
-              filteredVisits.map((v) => (
+              visitsPager.items.map((v) => (
                 <tr key={v.id}>
                   <td>
                     <div style={{ fontWeight: 600 }}>{v.visitorName}</div>
@@ -403,23 +428,37 @@ export default function GaritaConsolePage() {
                     )}
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    {!v.checkInAt ? (
-                      <button type="button" className="h-btn-success" style={{ minHeight: '44px' }} disabled={busy !== null} onClick={() => void handleCheckIn(v.id)}>
-                        <LogIn size={15} /> Entrada
-                      </button>
-                    ) : !v.checkOutAt ? (
-                      <button type="button" className="h-btn-danger" style={{ minHeight: '44px' }} disabled={busy !== null} onClick={() => void handleCheckOut(v.id)}>
-                        <LogOut size={15} /> Salida
-                      </button>
-                    ) : (
-                      <StatusBadge status="COMPLETED" />
-                    )}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' }}>
+                      {!v.checkOutAt && (
+                        <button
+                          type="button"
+                          className="h-btn-outline"
+                          style={{ minHeight: '40px', padding: '0 12px' }}
+                          title="Ver o compartir pase QR de visita"
+                          onClick={() => setPassVisitId(v.id)}
+                        >
+                          <QrCode size={14} /> Pase QR
+                        </button>
+                      )}
+                      {!v.checkInAt ? (
+                        <button type="button" className="h-btn-success" style={{ minHeight: '40px' }} disabled={busy !== null} onClick={() => void handleCheckIn(v.id)}>
+                          <LogIn size={15} /> Entrada
+                        </button>
+                      ) : !v.checkOutAt ? (
+                        <button type="button" className="h-btn-danger" style={{ minHeight: '40px' }} disabled={busy !== null} onClick={() => void handleCheckOut(v.id)}>
+                          <LogOut size={15} /> Salida
+                        </button>
+                      ) : (
+                        <StatusBadge status="COMPLETED" />
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
+        <TablePagination {...visitsPager.props} itemLabel="visitas" />
       </div>
 
       <HabitatDrawer
@@ -543,6 +582,26 @@ export default function GaritaConsolePage() {
           </form>
         )}
       </HabitatDrawer>
+
+      <QrScannerDrawer
+        open={scannerOpen}
+        tenantTimezone={tenantTimezone}
+        apiFetch={apiFetch}
+        onClose={() => setScannerOpen(false)}
+        onRefreshBoard={loadLive}
+        onRegisterUndeclared={(reservationId) => {
+          setActionError(null);
+          setUndeclaredReservationId(reservationId);
+          setUndeclaredCount('1');
+          setUndeclaredOpen(true);
+        }}
+      />
+
+      <VisitPassDrawer
+        visitId={passVisitId}
+        apiFetch={apiFetch}
+        onClose={() => setPassVisitId(null)}
+      />
     </section>
   );
 }

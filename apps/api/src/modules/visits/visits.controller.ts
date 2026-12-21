@@ -10,7 +10,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { type TenantContext } from '@mouvai/domain';
-import { CurrentTenant, Roles } from '../auth/decorators/roles.decorator.js';
+import { CurrentTenant, Public, Roles } from '../auth/decorators/roles.decorator.js';
 import { ParseIdPipe } from '../../common/pipes/parse-id.pipe.js';
 import {
   CheckInVisitDto,
@@ -44,6 +44,24 @@ export class VisitsController {
   @Get('parking-status')
   parkingStatus(@CurrentTenant() ctx?: TenantContext) {
     return this.visitsService.getParkingStatus(requireTenant(ctx));
+  }
+
+  @Public()
+  @Get('passes/:token')
+  getPublicPass(@Param('token') token: string) {
+    if (typeof token !== 'string' || token.length === 0 || token.length > 2048) {
+      throw new BadRequestException({ code: 'INVALID_PASS_TOKEN', message: 'Pase de visita inválido.' });
+    }
+    return this.visitsService.getPublicVisitPass(token);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'GUARD')
+  @Get(':id/pass')
+  getVisitPass(
+    @CurrentTenant() ctx: TenantContext | undefined,
+    @Param('id', ParseIdPipe) id: string,
+  ) {
+    return this.visitsService.getVisitPass(requireTenant(ctx), id);
   }
 
   @Roles('SUPERADMIN', 'ADMIN', 'GUARD')

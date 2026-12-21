@@ -24,6 +24,8 @@ import {
   HabitatToast,
   ModuleHero,
   SearchableSelect,
+  TablePagination,
+  usePagination,
 } from '../../../components/habitat-ui';
 import { API_BASE_URL } from '../../../lib/api/session';
 import { useDashboard } from '../../../lib/dashboard-context';
@@ -439,16 +441,31 @@ export default function DocumentsAndOnboardingPage() {
 
   const readyDocsCount = documents.filter((d) => d.status === 'READY').length;
   const totalChunks = documents.reduce((sum, d) => sum + d.chunkCount, 0);
+  const parsedDraftForPager = selectedDraft ? tryParseDraft(draftJsonText) : null;
+  const draftAmenitiesList = Array.isArray(parsedDraftForPager?.amenities)
+    ? (parsedDraftForPager.amenities as Array<Record<string, unknown>>)
+    : [];
+  const documentsPager = usePagination(documents, { resetKey: tenantId ?? '' });
+  const draftsPager = usePagination(drafts, { resetKey: tenantId ?? '' });
+  const draftAmenitiesPager = usePagination(draftAmenitiesList, {
+    defaultPageSize: 10,
+    resetKey: selectedDraft?.id ?? '',
+  });
 
   return (
     <section className="internal-page">
       <ModuleHero
-        eyebrow="REPOSITORIO DOCUMENTAL Y ONBOARDING IA"
-        title="Documentos del edificio e IA"
-        description="Sube manuales, reglamentos y tarifarios (PDF, DOCX, MD, TXT) para alimentar automáticamente al bot de WhatsApp y extraer borradores editables de configuración."
+        eyebrow="DOCUMENTOS, IA Y WHATSAPP"
+        title="Documentos e IA"
+        description="Sube manuales y reglamentos para el bot de WhatsApp, genera borradores de reglas con IA y atiende chats derivados."
         icon={FileText}
         actions={
-          canManage && (
+          canManage &&
+          (tab === 'handoffs' ? (
+            <button type="button" className="h-btn-outline" disabled={busy} onClick={() => void loadAll()}>
+              <RefreshCw size={14} /> Actualizar chats
+            </button>
+          ) : (
             <>
               <button
                 type="button"
@@ -473,7 +490,7 @@ export default function DocumentsAndOnboardingPage() {
                 <Upload size={15} /> Subir documento
               </button>
             </>
-          )
+          ))
         }
       />
 
@@ -538,7 +555,7 @@ export default function DocumentsAndOnboardingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {documents.map((doc) => (
+                  {documentsPager.items.map((doc) => (
                     <tr key={doc.id}>
                       <td>
                         <div style={{ fontWeight: 600 }}>{doc.title}</div>
@@ -603,6 +620,7 @@ export default function DocumentsAndOnboardingPage() {
                   ))}
                 </tbody>
               </table>
+              <TablePagination {...documentsPager.props} itemLabel="documentos" />
             </div>
           )}
 
@@ -636,7 +654,7 @@ export default function DocumentsAndOnboardingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {drafts.map((d) => (
+                  {draftsPager.items.map((d) => (
                     <tr key={d.id}>
                       <td>{formatDateTimeInZone(d.createdAt, tenantTimezone)}</td>
                       <td>{d.sourceDocumentIds.length} documento(s)</td>
@@ -661,6 +679,7 @@ export default function DocumentsAndOnboardingPage() {
                   ))}
                 </tbody>
               </table>
+              <TablePagination {...draftsPager.props} itemLabel="borradores" />
             </div>
           )}
 
@@ -860,7 +879,7 @@ export default function DocumentsAndOnboardingPage() {
                               </tr>
                             </thead>
                             <tbody>
-                              {ams.map((a, idx) => (
+                              {draftAmenitiesPager.items.map((a, idx) => (
                                 <tr key={idx}>
                                   <td style={{ fontWeight: 600 }}>
                                     {String(a.name ?? a.code ?? 'Área')}
@@ -876,6 +895,7 @@ export default function DocumentsAndOnboardingPage() {
                               ))}
                             </tbody>
                           </table>
+                          <TablePagination {...draftAmenitiesPager.props} itemLabel="áreas" />
                         </div>
                       )}
                     </div>

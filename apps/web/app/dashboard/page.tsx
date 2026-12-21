@@ -17,7 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
-import { ModuleHero, SearchableSelect } from '../../components/habitat-ui';
+import { ModuleHero, SearchableSelect, TablePagination, usePagination } from '../../components/habitat-ui';
 import { authApi, type StaffProfile } from '../../lib/api/auth';
 import { PLATFORM_NAME } from '../../lib/brand';
 import { useDashboard } from '../../lib/dashboard-context';
@@ -107,6 +107,7 @@ function SuperAdminOverview() {
 
   const admins = users.filter((u) => u.role === 'ADMIN');
   const activeAdmins = admins.filter((u) => u.isActive !== false);
+  const tenantsPager = usePagination(tenants);
 
   return (
     <section className="internal-page">
@@ -131,7 +132,7 @@ function SuperAdminOverview() {
         <article className="h-kpi-card" style={{ background: 'linear-gradient(145deg,#fa865c,#ee5835)', color: '#fff', borderColor: 'transparent' }}>
           <span style={{ color: '#ffffffd8' }}>Edificios activos</span>
           <strong>{String(tenants.length).padStart(2, '0')}</strong>
-          <small style={{ color: '#ffffffd0' }}>con aislamiento RLS en BD</small>
+          <small style={{ color: '#ffffffd0' }}>operación independiente por edificio</small>
         </article>
         <article className="h-kpi-card">
           <span>Administradores</span>
@@ -167,7 +168,7 @@ function SuperAdminOverview() {
             </tr>
           </thead>
           <tbody>
-            {tenants.map((t) => {
+            {tenantsPager.items.map((t) => {
               const assignedAdmins = admins.filter((a) => a.tenants.some((at) => at.id === t.id));
               return (
                 <tr key={t.id}>
@@ -192,6 +193,7 @@ function SuperAdminOverview() {
             })}
           </tbody>
         </table>
+        <TablePagination {...tenantsPager.props} itemLabel="edificios" />
       </div>
     </section>
   );
@@ -269,6 +271,12 @@ export default function DashboardOverviewPage() {
       return matchQuery && matchStatus;
     });
   }, [incidents, query, statusFilter]);
+
+  const incidentsPager = usePagination(visibleIncidents, {
+    defaultPageSize: 6,
+    pageSizeOptions: [6, 12, 25],
+    resetKey: `${query}|${statusFilter}|${tenantId ?? ''}`,
+  });
 
   if (me.role === 'SUPERADMIN') {
     return <SuperAdminOverview />;
@@ -668,7 +676,7 @@ export default function DashboardOverviewPage() {
                     </td>
                   </tr>
                 ) : (
-                  visibleIncidents.slice(0, 6).map((inc) => {
+                  incidentsPager.items.map((inc) => {
                     const urg = URGENCY_LABELS[inc.urgency] ?? URGENCY_LABELS.MEDIUM;
                     return (
                       <tr key={inc.id} style={{ borderBottom: '1px solid #f0eee9' }}>
@@ -713,6 +721,7 @@ export default function DashboardOverviewPage() {
                 )}
               </tbody>
             </table>
+            <TablePagination {...incidentsPager.props} itemLabel="incidencias" />
           </div>
         </section>
       </div>

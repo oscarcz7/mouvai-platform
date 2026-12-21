@@ -18,7 +18,16 @@ import {
 } from 'lucide-react';
 import { type AmenityReservationPolicy } from '@mouvai/domain';
 import { Money } from '@mouvai/ui';
-import { DomainTag, HabitatDrawer, HabitatTabs, HabitatToast, ModuleHero, SearchableSelect } from '../../../components/habitat-ui';
+import {
+  DomainTag,
+  HabitatDrawer,
+  HabitatTabs,
+  HabitatToast,
+  ModuleHero,
+  SearchableSelect,
+  TablePagination,
+  usePagination,
+} from '../../../components/habitat-ui';
 import { getAmenityModeMeta } from '../../../lib/labels';
 import {
   type AccessRuleDto,
@@ -846,18 +855,21 @@ export default function BuildingConfigPage() {
 
   const amenityNameById = new Map(amenities.map((a) => [a.id, a.name]));
   const paidAmenities = amenities.filter((a) => a.cleaningFeeCents > 0);
+  const amenitiesPager = usePagination(amenities, { resetKey: tenantId ?? '' });
+  const matrixPager = usePagination(amenities, { resetKey: tenantId ?? '' });
+  const unitTypesPager = usePagination(unitTypes, { resetKey: tenantId ?? '' });
 
   return (
     <section className="internal-page">
       <ModuleHero
-        eyebrow="REGLAMENTO PARAMETRIZABLE"
+        eyebrow="REGLAS DEL EDIFICIO"
         title="Configurador del edificio"
-        description="Define alícuota por m², áreas comunales, matriz de acceso por rol, tipologías, combos de limpieza y parqueaderos."
+        description="Define la alícuota por m², áreas comunales, permisos por rol, tipologías, combos de limpieza, parqueaderos y feriados."
         icon={SlidersHorizontal}
         actions={
           <>
             <button type="button" className="h-btn-outline" onClick={() => void handleExportAddendum()}>
-              <Download size={14} /> Addendum del manual
+              <Download size={14} /> Exportar resumen de reglas
             </button>
             {canEdit &&
               (tab === 'amenities' ? (
@@ -1256,7 +1268,7 @@ export default function BuildingConfigPage() {
               </tr>
             </thead>
             <tbody>
-              {amenities.map((a) => (
+              {amenitiesPager.items.map((a) => (
                 <tr key={a.id}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -1321,6 +1333,7 @@ export default function BuildingConfigPage() {
               ))}
             </tbody>
           </table>
+          <TablePagination {...amenitiesPager.props} itemLabel="áreas" />
         </div>
       )}
 
@@ -1338,7 +1351,7 @@ export default function BuildingConfigPage() {
               </tr>
             </thead>
             <tbody>
-              {amenities.map((a) => (
+              {matrixPager.items.map((a) => (
                 <tr key={a.id}>
                   <td style={{ fontWeight: 600 }}>{a.name}</td>
                   {ROLES.map((r) => {
@@ -1361,6 +1374,7 @@ export default function BuildingConfigPage() {
               ))}
             </tbody>
           </table>
+          <TablePagination {...matrixPager.props} itemLabel="áreas" />
         </div>
       )}
 
@@ -1377,7 +1391,7 @@ export default function BuildingConfigPage() {
               </tr>
             </thead>
             <tbody>
-              {unitTypes.map((ut) => (
+              {unitTypesPager.items.map((ut) => (
                 <tr key={ut.id}>
                   <td style={{ fontFamily: 'monospace' }}>{ut.code}</td>
                   <td style={{ fontWeight: 600 }}>{ut.name}</td>
@@ -1402,6 +1416,7 @@ export default function BuildingConfigPage() {
               ))}
             </tbody>
           </table>
+          <TablePagination {...unitTypesPager.props} itemLabel="tipologías" />
         </div>
       )}
 
