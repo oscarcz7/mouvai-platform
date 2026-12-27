@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertTriangle, Copy, DoorOpen, KeyRound, Plus, QrCode, Radio, RefreshCw, Trash2 } from 'lucide-react';
 import { StatusBadge } from '@mouvai/ui';
 import {
@@ -17,6 +17,8 @@ import { getGatewayCommandMeta, READER_STATUS_LABELS } from '../../../lib/labels
 import { formatDateTimeInZone } from '../../../lib/zoned-time';
 
 const OPEN_DOOR_REASON_MAX = 500;
+const LIVE_REFRESH_MS = 10_000;
+const FAST_REFRESH_MS = 3_000;
 
 interface ReaderRow {
   id: string;
@@ -83,6 +85,12 @@ export default function AccessControlPage() {
   const [error, setError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const inFlightRef = useRef(false);
+  const pendingForceRef = useRef(false);
+  const activeTenantRef = useRef<string | null>(tenantId);
+  activeTenantRef.current = tenantId;
 
   // Remote opening: confirmation with a mandatory reason (audited by the API).
   const [openTarget, setOpenTarget] = useState<ReaderRow | null>(null);
@@ -98,29 +106,83 @@ export default function AccessControlPage() {
   const [copied, setCopied] = useState(false);
 
   const canManage = me.role === 'SUPERADMIN' || me.role === 'ADMIN';
+  const hasPendingCommands = commands.some((c) => c.status === 'PENDING' || c.status === 'PROCESSING');
 
-  const loadData = useCallback(async () => {
+  const loadAmenities = useCallback(async () => {
     if (!tenantId) return;
+    const requestedTenant = tenantId;
     try {
-      const [r, a, c, e] = await Promise.all([
-        apiFetch<ReaderRow[]>('/access/readers'),
-        apiFetch<AmenityOption[]>('/catalog/amenities'),
-        apiFetch<CommandRow[]>('/access/commands?limit=30'),
-        apiFetch<EventRow[]>('/access/events?limit=30'),
-      ]);
-      setReaders(r);
+      const a = await apiFetch<AmenityOption[]>('/catalog/amenities');
+      if (activeTenantRef.current !== requestedTenant) return;
       setAmenities(a);
-      setCommands(c);
-      setEvents(e);
-      setPageError(null);
-    } catch (err) {
-      setPageError(err instanceof Error ? err.message : 'No se pudo cargar el control de acceso.');
+    } catch {
+      // Non-blocking: live reader/command polling surfaces API connectivity errors.
     }
   }, [apiFetch, tenantId]);
 
+  const loadLive = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!tenantId) return;
+      if (inFlightRef.current) {
+        if (!opts?.silent) pendingForceRef.current = true;
+        return;
+      }
+      const requestedTenant = tenantId;
+      inFlightRef.current = true;
+      if (!opts?.silent) setRefreshing(true);
+      try {
+        const [r, c, e] = await Promise.all([
+          apiFetch<ReaderRow[]>('/access/readers'),
+          apiFetch<CommandRow[]>('/access/commands?limit=30'),
+          apiFetch<EventRow[]>('/access/events?limit=30'),
+        ]);
+        if (activeTenantRef.current !== requestedTenant) return;
+        setReaders(r);
+        setCommands(c);
+        setEvents(e);
+        setLastUpdated(new Date());
+        setPageError(null);
+      } catch (err) {
+        if (activeTenantRef.current !== requestedTenant) return;
+        setPageError(err instanceof Error ? err.message : 'No se pudo cargar el control de acceso.');
+      } finally {
+        inFlightRef.current = false;
+        if (!opts?.silent) setRefreshing(false);
+        if (pendingForceRef.current && activeTenantRef.current === requestedTenant) {
+          pendingForceRef.current = false;
+          void loadLive({ silent: true });
+        }
+      }
+    },
+    [apiFetch, tenantId],
+  );
+
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadAmenities();
+    void loadLive();
+  }, [loadAmenities, loadLive]);
+
+  useEffect(() => {
+    if (!tenantId) return;
+    const intervalMs = hasPendingCommands ? FAST_REFRESH_MS : LIVE_REFRESH_MS;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadLive({ silent: true });
+      }
+    }, intervalMs);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadLive({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [tenantId, loadLive, hasPendingCommands]);
 
   function openNew() {
     setEditingId(undefined);
@@ -177,7 +239,7 @@ export default function AccessControlPage() {
       });
       setDrawerOpen(false);
       setToast('Lector Hikvision guardado correctamente.');
-      await loadData();
+      await loadLive();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar el lector.');
     } finally {
@@ -190,7 +252,7 @@ export default function AccessControlPage() {
     try {
       await apiFetch(`/access/readers/${id}`, { method: 'DELETE' });
       setToast('Lector eliminado.');
-      await loadData();
+      await loadLive();
     } catch (err) {
       setPageError(err instanceof Error ? err.message : 'No se pudo eliminar el lector.');
     }
@@ -217,7 +279,7 @@ export default function AccessControlPage() {
       setToast(`Orden de apertura remota encolada para ${openTarget.name}.`);
       setOpenTarget(null);
       setOpenReason('');
-      await loadData();
+      await loadLive();
     } catch (err) {
       setOpenError(err instanceof Error ? err.message : 'No se pudo encolar la apertura remota.');
     } finally {
@@ -274,8 +336,13 @@ export default function AccessControlPage() {
         icon={QrCode}
         actions={
           <>
-            <button type="button" className="h-btn-outline" onClick={() => void loadData()}>
-              <RefreshCw size={14} /> Actualizar
+            <button
+              type="button"
+              className="h-btn-outline"
+              disabled={refreshing}
+              onClick={() => void loadLive()}
+            >
+              <RefreshCw size={14} /> {refreshing ? 'Actualizando…' : 'Actualizar'}
             </button>
             {canManage && (
               <button
@@ -300,6 +367,37 @@ export default function AccessControlPage() {
 
       {toast && <HabitatToast type="ok" text={toast} onClose={() => setToast(null)} />}
       {pageError && <HabitatToast type="err" text={pageError} onClose={() => setPageError(null)} />}
+      {lastUpdated && (
+        <p
+          style={{
+            margin: 0,
+            fontSize: '12px',
+            color: 'var(--muted-foreground)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '7px',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: '7px',
+              height: '7px',
+              borderRadius: '999px',
+              background: pageError ? '#b91c1c' : '#1f7a53',
+              flexShrink: 0,
+            }}
+          />
+          En vivo · actualizado{' '}
+          {formatDateTimeInZone(lastUpdated, tenantTimezone, {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          })}{' '}
+          · auto-refresco cada {hasPendingCommands ? '3 s (procesando comandos)' : '10 s'}
+        </p>
+      )}
 
       <div className="h-kpi-strip">
         <article className="h-kpi-card">
@@ -371,6 +469,17 @@ export default function AccessControlPage() {
                     >
                       <Radio size={11} /> {READER_STATUS_LABELS[r.status] ?? r.status}
                     </span>
+                    {r.lastSeenAt && (
+                      <div style={{ fontSize: '11px', color: 'var(--muted-foreground)', marginTop: '3px' }}>
+                        Reporte:{' '}
+                        {formatDateTimeInZone(r.lastSeenAt, tenantTimezone, {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          hour12: false,
+                        })}
+                      </div>
+                    )}
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '6px' }}>
