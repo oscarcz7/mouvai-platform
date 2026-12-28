@@ -1,3 +1,4 @@
+import { getDocumentDownloadSecret } from '../../common/security/secrets.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const DEFAULT_TTL_SECONDS = 300; // 5 minutes (Constitution VIII: short-lived signed URL)
@@ -9,11 +10,7 @@ export interface DocumentDownloadPayload {
 }
 
 function getSigningSecret(): string {
-  return (
-    process.env['DOCUMENT_DOWNLOAD_SECRET'] ||
-    process.env['JWT_ACCESS_SECRET'] ||
-    'dev-document-download-secret'
-  );
+  return getDocumentDownloadSecret();
 }
 
 export function signDocumentDownloadToken(

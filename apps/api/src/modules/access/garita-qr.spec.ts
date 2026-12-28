@@ -40,6 +40,7 @@ function makeHarness(overrides?: {
   assignedSpot?: number | null;
 }) {
   const accessEvents: Array<Record<string, unknown>> = [];
+  const auditLogs: Array<Record<string, unknown>> = [];
   const baseTime = new Date('2026-12-21T15:00:00Z');
 
   let visitRecord: Record<string, unknown> | null =
@@ -148,6 +149,17 @@ function makeHarness(overrides?: {
         accessEvents.push(data);
         return data;
       },
+      count: async ({ where }: { where: { credentialId?: string; result?: string } }) =>
+        accessEvents.filter(
+          (e) => e['credentialId'] === where.credentialId && e['result'] === (where.result ?? e['result']),
+        ).length,
+    },
+    tenantSettings: { findUnique: async () => ({ visitEarlyEntryMinutes: 60 }) },
+    auditLog: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        auditLogs.push(data);
+        return data;
+      },
     },
     $executeRaw: async () => 1,
   };
@@ -163,7 +175,7 @@ function makeHarness(overrides?: {
     };
   }
   const accessService = new AccessService(prisma as never, visitsService);
-  return { baseTime, accessEvents, visitsService, accessService };
+  return { baseTime, accessEvents, auditLogs, visitsService, accessService };
 }
 
 describe('Garita QR verification & Visit Digital Passes (deep unit suite)', () => {
@@ -190,6 +202,21 @@ describe('Garita QR verification & Visit Digital Passes (deep unit suite)', () =
     await expect(visitsService.getPublicVisitPass('invalid.token', baseTime)).rejects.toMatchObject({
       code: 'INVALID_PASS_TOKEN',
     });
+  });
+
+  it('no guarda el nombre del visitante en el evento de acceso (S7)', async () => {
+    const { baseTime, accessEvents, accessService } = makeHarness();
+    const token = signVisitPassToken({
+      vid: VISIT_1,
+      tid: TENANT_A,
+      exp: Math.floor((baseTime.getTime() + 24 * 3600 * 1000) / 1000),
+    });
+    await accessService.verifyQrCode(guardA, { code: encodeVisitQrPayload(token) }, baseTime);
+    expect(accessEvents.length).toBeGreaterThan(0);
+    for (const ev of accessEvents) {
+      expect(ev['credentialCode']).toBe('PASE VISITA');
+      expect(JSON.stringify(ev)).not.toContain('Andrés Salazar');
+    }
   });
 
   it('validates visit QR with dry-run, autoCheckIn, idempotent re-scan, parking full fallback, checkout, expiry, and tenant isolation', async () => {
@@ -235,14 +262,18 @@ describe('Garita QR verification & Visit Digital Passes (deep unit suite)', () =
       { code: encodeVisitQrPayload(token), autoCheckIn: true },
       baseTime,
     );
-    expect(again.valid).toBe(true);
+    // V4: a used pass is a visible warning, never a green success.
+    expect(again.valid).toBe(false);
     expect(again.status).toBe('ALREADY_CHECKED_IN');
+    if (again.kind === 'VISIT') expect(again.warning).toBe('DUPLICATE_SCAN');
 
     // Every scan was recorded in AccessEvent with readerId = null
     expect(accessEvents).toHaveLength(4);
     expect(accessEvents[0]?.['result']).toBe('DENIED');
     expect(accessEvents[2]?.['result']).toBe('GRANTED');
     expect(accessEvents[2]?.['readerId']).toBeNull();
+    expect(accessEvents[3]?.['result']).toBe('DENIED');
+    expect((accessEvents[3]?.['rawPayload'] as Record<string, unknown>)['reason']).toBe('DUPLICATE');
 
     // Full parking degrades gracefully instead of throwing
     const fullHarness = makeHarness({
@@ -393,5 +424,224 @@ describe('Garita QR verification & Visit Digital Passes (deep unit suite)', () =
     expect(revRes.status).toBe('REVOKED');
 
     expect(accessEvents.length).toBeGreaterThanOrEqual(7);
+  });
+
+  describe('WS3 garita: G7 / G8 / G12', () => {
+    const adminA: TenantContext = { ...guardA, actorId: 'admin-a', role: 'ADMIN' };
+
+    it('G7: GUARD recibe codigo y employeeNo enmascarados; ADMIN los recibe completos', async () => {
+      const { baseTime, accessService } = makeHarness();
+      const asGuard = await accessService.verifyQrCode(guardA, { code: '4829103847' }, baseTime);
+      const asAdmin = await accessService.verifyQrCode(adminA, { code: '4829103847' }, baseTime);
+      if (asGuard.kind !== 'RESERVATION' || asAdmin.kind !== 'RESERVATION') throw new Error('kind');
+      expect(asGuard.code).toBe('******3847');
+      expect(asGuard.employeeNo).toBe('******CD34');
+      expect(JSON.stringify(asGuard)).not.toContain('4829103847');
+      expect(asAdmin.code).toBe('4829103847');
+      expect(asAdmin.employeeNo).toBe('NXAB12CD34');
+    });
+
+    it('G8: avisa OVER_CAPACITY al superar los asistentes declarados sin bloquear el acceso', async () => {
+      const { baseTime, accessService } = makeHarness();
+      // declaredAttendees = 6: los 6 primeros ingresos no avisan, el 7mo si.
+      for (let i = 0; i < 6; i++) {
+        const r = await accessService.verifyQrCode(adminA, { code: '4829103847' }, baseTime);
+        if (r.kind !== 'RESERVATION') throw new Error('kind');
+        expect(r.warning).toBeNull();
+        expect(r.valid).toBe(true);
+      }
+      const seventh = await accessService.verifyQrCode(adminA, { code: '4829103847' }, baseTime);
+      if (seventh.kind !== 'RESERVATION') throw new Error('kind');
+      expect(seventh.valid).toBe(true);
+      expect(seventh.status).toBe('GRANTED');
+      expect(seventh.warning).toBe('OVER_CAPACITY');
+      expect(seventh.entriesCount).toBe(6);
+      expect(seventh.entriesLimit).toBe(6);
+      expect(seventh.message).toContain('6 de 6');
+    });
+
+    it('G8: un pase denegado (fuera de horario) no cuenta ni avisa capacidad', async () => {
+      const { accessService } = makeHarness();
+      const early = await accessService.verifyQrCode(
+        adminA,
+        { code: '4829103847' },
+        new Date('2026-12-21T14:00:00Z'),
+      );
+      if (early.kind !== 'RESERVATION') throw new Error('kind');
+      expect(early.valid).toBe(false);
+      expect(early.warning).toBeNull();
+      expect(early.entriesCount).toBeNull();
+    });
+
+    it('G12: el pase publico de visita oculta PII en estados terminales y la muestra mientras es vigente', async () => {
+      const base = new Date('2026-12-21T15:00:00Z');
+      const token = signVisitPassToken({
+        vid: VISIT_1,
+        tid: TENANT_A,
+        exp: Math.floor((base.getTime() + 24 * 3600 * 1000) / 1000),
+      });
+      const live = makeHarness();
+      const pending = await live.visitsService.getPublicVisitPass(token, base);
+      expect(pending.visitorName).toBe('Andrés Salazar');
+      expect(pending.plate).toBe('PBC-4321');
+      expect(pending.qrDataUrl).toBeTruthy();
+
+      const done = makeHarness({
+        visit: {
+          id: VISIT_1,
+          tenantId: TENANT_A,
+          hostUnitId: UNIT_A,
+          visitorName: 'Andrés Salazar',
+          nationalIdEnc: 'enc',
+          nationalIdMask: '******9988',
+          plate: 'PBC-4321',
+          needsParking: false,
+          parkingSpot: null,
+          expectedAt: base,
+          checkInAt: base,
+          checkOutAt: new Date(base.getTime() + 3600_000),
+          overtimeCents: 0,
+        },
+      });
+      const terminal = await done.visitsService.getPublicVisitPass(token, new Date(base.getTime() + 2 * 3600_000));
+      expect(terminal.status).toBe('CHECKED_OUT');
+      expect(terminal.visitorName).toBeNull();
+      expect(terminal.nationalId).toBeNull();
+      expect(terminal.plate).toBeNull();
+      expect(terminal.qrDataUrl).toBeNull();
+
+      const expired = await live.visitsService.getPublicVisitPass(token, new Date(base.getTime() + 30 * 3600_000));
+      expect(expired.status).toBe('EXPIRED');
+      expect(expired.visitorName).toBeNull();
+    });
+  });
+});
+
+describe('WS4 visitas: ventana de validez, cancelación, auditoría y parqueo opcional', () => {
+  const token = () =>
+    signVisitPassToken({
+      vid: VISIT_1,
+      tid: TENANT_A,
+      exp: Math.floor((new Date('2026-12-21T15:00:00Z').getTime() + 24 * 3600 * 1000) / 1000),
+    });
+  const adminA: TenantContext = { ...guardA, actorId: 'admin-a', role: 'ADMIN' };
+  const openVisit = (extra: Record<string, unknown> = {}) => ({
+    id: VISIT_1,
+    tenantId: TENANT_A,
+    hostUnitId: UNIT_A,
+    visitorName: 'Andrés Salazar',
+    nationalIdEnc: 'enc',
+    nationalIdMask: '******9988',
+    plate: null,
+    needsParking: false,
+    parkingSpot: null,
+    expectedAt: new Date('2026-12-21T15:00:00Z'),
+    checkInAt: null,
+    checkOutAt: null,
+    cancelledAt: null,
+    overtimeCents: 0,
+    ...extra,
+  });
+
+  it('V3: rechaza el pase antes de la ventana (TOO_EARLY) y lo acepta dentro del margen', async () => {
+    const { accessService, visitsService } = makeHarness({ visit: openVisit() });
+    const early = await accessService.verifyQrCode(
+      guardA,
+      { code: encodeVisitQrPayload(token()), autoCheckIn: true },
+      new Date('2026-12-21T13:30:00Z'),
+    );
+    expect(early.valid).toBe(false);
+    expect(early.status).toBe('TOO_EARLY');
+    await expect(
+      visitsService.checkIn(guardA, VISIT_1, undefined, new Date('2026-12-21T13:30:00Z')),
+    ).rejects.toMatchObject({ code: 'VISIT_TOO_EARLY', statusCode: 409 });
+
+    const { accessService: ok } = makeHarness({ visit: openVisit() });
+    const inside = await ok.verifyQrCode(
+      guardA,
+      { code: encodeVisitQrPayload(token()), autoCheckIn: false },
+      new Date('2026-12-21T14:10:00Z'),
+    );
+    expect(inside.status).toBe('VALID_PENDING');
+  });
+
+  it('V3: solo ADMIN con motivo puede saltarse la ventana y queda auditado', async () => {
+    const { visitsService, auditLogs } = makeHarness({ visit: openVisit() });
+    const early = new Date('2026-12-21T12:00:00Z');
+    // Un guardia no puede, ni siquiera con motivo.
+    await expect(
+      visitsService.checkIn(guardA, VISIT_1, undefined, early, { overrideReason: 'El dueño lo autorizó' }),
+    ).rejects.toMatchObject({ code: 'VISIT_TOO_EARLY' });
+    // Admin sin motivo tampoco.
+    await expect(visitsService.checkIn(adminA, VISIT_1, undefined, early)).rejects.toMatchObject({
+      code: 'VISIT_TOO_EARLY',
+    });
+    await expect(
+      visitsService.checkIn(adminA, VISIT_1, undefined, early, { overrideReason: 'ok' }),
+    ).rejects.toMatchObject({ code: 'OVERRIDE_REASON_REQUIRED' });
+    const done = await visitsService.checkIn(adminA, VISIT_1, undefined, early, {
+      overrideReason: 'Llegó antes por emergencia médica',
+      source: 'MANUAL',
+    });
+    expect(done.checkInAt).toBeTruthy();
+    const audit = auditLogs.find((a) => a['action'] === 'VISIT_CHECKED_IN');
+    expect(audit).toBeTruthy();
+    expect(audit?.['actorId']).toBe('admin-a');
+    expect(JSON.stringify(audit?.['after'])).toContain('Llegó antes por emergencia médica');
+  });
+
+  it('V8: todo check-in deja auditoría con actor, puesto y canal de origen', async () => {
+    const { visitsService, auditLogs } = makeHarness({ visit: openVisit({ needsParking: true }) });
+    await visitsService.checkIn(guardA, VISIT_1, undefined, new Date('2026-12-21T15:05:00Z'), { source: 'QR' });
+    const audit = auditLogs.find((a) => a['action'] === 'VISIT_CHECKED_IN');
+    expect(audit?.['actorId']).toBe('guard-a');
+    expect(audit?.['channel']).toBe('DASHBOARD');
+    expect(audit?.['after']).toMatchObject({ parkingSpot: 1, source: 'QR' });
+  });
+
+  it('V2: sin ParkingConfig o con skipParking el ingreso no se bloquea', async () => {
+    const noConfig = makeHarness({ visit: openVisit({ needsParking: true }), assignedSpot: null });
+    const res = await noConfig.visitsService.checkIn(guardA, VISIT_1, undefined, new Date('2026-12-21T15:05:00Z'));
+    expect(res.parkingSpot).toBeNull();
+    expect(res.parkingWarning).toContain('no tiene parqueaderos');
+
+    const skip = makeHarness({ visit: openVisit({ needsParking: true }) });
+    const res2 = await skip.visitsService.checkIn(guardA, VISIT_1, undefined, new Date('2026-12-21T15:05:00Z'), {
+      skipParking: true,
+    });
+    expect(res2.parkingSpot).toBeNull();
+    expect(res2.checkInAt).toBeTruthy();
+  });
+
+  it('V5: una visita cancelada no ingresa, el QR dice CANCELLED y el pase público no muestra PII', async () => {
+    const harness = makeHarness({ visit: openVisit({ cancelledAt: new Date('2026-12-21T14:00:00Z') }) });
+    const scan = await harness.accessService.verifyQrCode(
+      guardA,
+      { code: encodeVisitQrPayload(token()), autoCheckIn: true },
+      new Date('2026-12-21T15:05:00Z'),
+    );
+    expect(scan.valid).toBe(false);
+    expect(scan.status).toBe('CANCELLED');
+    await expect(
+      harness.visitsService.checkIn(guardA, VISIT_1, undefined, new Date('2026-12-21T15:05:00Z')),
+    ).rejects.toMatchObject({ code: 'VISIT_CANCELLED' });
+
+    const pub = await harness.visitsService.getPublicVisitPass(token(), new Date('2026-12-21T15:05:00Z'));
+    expect(pub.status).toBe('CANCELLED');
+    expect(pub.qrDataUrl).toBeNull();
+    expect(pub.visitorName).toBeNull();
+    expect(pub.nationalId).toBeNull();
+    expect(pub.plate).toBeNull();
+    expect(pub.unitNumber).toBeNull();
+  });
+
+  it('V5: el pase público de una visita que ya salió tampoco muestra PII', async () => {
+    const harness = makeHarness({
+      visit: openVisit({ checkInAt: new Date('2026-12-21T15:00:00Z'), checkOutAt: new Date('2026-12-21T16:00:00Z') }),
+    });
+    const pub = await harness.visitsService.getPublicVisitPass(token(), new Date('2026-12-21T17:00:00Z'));
+    expect(pub.status).toBe('CHECKED_OUT');
+    expect(pub.visitorName).toBeNull();
+    expect(pub.qrDataUrl).toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Car, Clock, LogIn, LogOut, Plus, QrCode, Search, Shield, UserPlus } from 'lucide-react';
+import { Ban, Car, Clock, LogIn, LogOut, Plus, QrCode, Search, Shield, UserPlus, XCircle } from 'lucide-react';
 import { Money, StatusBadge } from '@mouvai/ui';
 import {
   HabitatDrawer,
@@ -57,7 +57,16 @@ interface VisitRow {
   checkInAt: string | null;
   checkOutAt: string | null;
   overtimeCents: number;
+  cancelledAt?: string | null;
+  /** V1: still inside after the configured hours ("salida vencida"). */
+  exitOverdue?: boolean;
   parking: ParkingLive | null;
+}
+
+interface BlacklistEntry {
+  id: string;
+  nationalIdMask: string;
+  reason: string;
 }
 
 interface UnitOption {
@@ -82,8 +91,19 @@ function formatMinutes(total: number): string {
   return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
+function newIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export default function GaritaConsolePage() {
-  const { tenantId, tenantTimezone, apiFetch } = useDashboard();
+  const { me, tenantId, tenantTimezone, apiFetch } = useDashboard();
+  const isAdmin = me.role === 'ADMIN' || me.role === 'SUPERADMIN';
+  const [blacklistOpen, setBlacklistOpen] = useState(false);
+  const [blacklist, setBlacklist] = useState<BlacklistEntry[]>([]);
+  const [blNationalId, setBlNationalId] = useState('');
+  const [blReason, setBlReason] = useState('');
   const [parkingStatus, setParkingStatus] = useState<ParkingStatus | null>(null);
   const [visits, setVisits] = useState<VisitRow[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
@@ -95,6 +115,9 @@ export default function GaritaConsolePage() {
   const [undeclaredOpen, setUndeclaredOpen] = useState(false);
   const [undeclaredReservationId, setUndeclaredReservationId] = useState('');
   const [undeclaredCount, setUndeclaredCount] = useState('1');
+  // F13: one key per opened form; a retry/double tap with the same key never charges twice.
+  const [undeclaredKey, setUndeclaredKey] = useState('');
+  const [undeclaredQuote, setUndeclaredQuote] = useState<{ unitCents: number; totalCents: number } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -138,6 +161,22 @@ export default function GaritaConsolePage() {
   }, [apiFetch, tenantId]);
 
   useEffect(() => {
+    if (!undeclaredOpen) return;
+    const count = Math.max(1, parseInt(undeclaredCount, 10) || 1);
+    let active = true;
+    apiFetch<{ unitCents: number; totalCents: number }>(`/visits/undeclared-guests/quote?count=${count}`)
+      .then((q) => {
+        if (active) setUndeclaredQuote(q);
+      })
+      .catch(() => {
+        if (active) setUndeclaredQuote(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [undeclaredOpen, undeclaredCount, apiFetch]);
+
+  useEffect(() => {
     void loadUnits();
   }, [loadUnits]);
 
@@ -163,20 +202,21 @@ export default function GaritaConsolePage() {
   async function handleRegister(e: FormEvent) {
     e.preventDefault();
     await runAction('register', async () => {
-      const created = await apiFetch<{ id: string }>('/visits', {
-        method: 'POST',
-        body: {
-          hostUnitId,
-          visitorName,
-          nationalId,
-          ...(plate ? { plate } : {}),
-          needsParking,
-          expectedAt: new Date().toISOString(),
-        },
-      });
-      if (immediateCheckIn && created?.id) {
-        await apiFetch(`/visits/${created.id}/check-in`, { method: 'POST', body: {} });
-      }
+      const payload = {
+        hostUnitId,
+        visitorName,
+        nationalId,
+        ...(plate ? { plate } : {}),
+        needsParking,
+        expectedAt: new Date().toISOString(),
+      };
+      // V7: one atomic call; if the check-in is refused nothing is left half-registered.
+      const created = immediateCheckIn
+        ? await apiFetch<{ id: string }>('/visits/register-and-check-in', {
+            method: 'POST',
+            body: { ...payload, skipParking: !needsParking },
+          })
+        : await apiFetch<{ id: string }>('/visits', { method: 'POST', body: payload });
       setVisitorName('');
       setNationalId('');
       setPlate('');
@@ -201,16 +241,21 @@ export default function GaritaConsolePage() {
     }
     const count = Math.max(1, parseInt(undeclaredCount, 10) || 1);
     await runAction('undeclared', async () => {
-      const result = await apiFetch<{ chargedCents?: number }>('/visits/undeclared-guests', {
+      const result = await apiFetch<{ chargedCents?: number; duplicated?: boolean }>('/visits/undeclared-guests', {
         method: 'POST',
         body: {
           unitId: res.unit!.id,
           reservationId: res.id,
           count,
+          idempotencyKey: undeclaredKey || undefined,
         },
       });
       setUndeclaredOpen(false);
       setUndeclaredCount('1');
+      if (result?.duplicated) {
+        setToast('Este cargo ya estaba registrado; no se cobró de nuevo.');
+        return;
+      }
       const dollars = result?.chargedCents ? ` ($${(result.chargedCents / 100).toFixed(2)})` : '';
       setToast(
         `Se registró el cargo por ${count} invitado(s) no declarado(s) al Depto. ${res.unit!.number}${dollars}.`,
@@ -218,15 +263,59 @@ export default function GaritaConsolePage() {
     });
   }
 
-  async function handleCheckIn(id: string) {
+  async function handleCheckIn(id: string, skipParking = false) {
+    if (busy !== null) return;
     await runAction(`in:${id}`, async () => {
-      await apiFetch(`/visits/${id}/check-in`, { method: 'POST', body: {} });
+      await apiFetch(`/visits/${id}/check-in`, { method: 'POST', body: skipParking ? { skipParking: true } : {} });
     });
   }
 
   async function handleCheckOut(id: string) {
+    if (busy !== null) return;
     await runAction(`out:${id}`, async () => {
-      await apiFetch(`/visits/${id}/check-out`, { method: 'POST', body: {} });
+      const res = await apiFetch<{ overtimeCapped?: boolean; fullOvertimeCents?: number }>(
+        `/visits/${id}/check-out`,
+        { method: 'POST', body: {} },
+      );
+      if (res?.overtimeCapped) {
+        const full = res.fullOvertimeCents ? ` (cálculo completo $${(res.fullOvertimeCents / 100).toFixed(2)})` : '';
+        setToast(`Salida registrada. El cobro de exceso se topó al máximo configurado${full}; un administrador puede ajustarlo.`);
+      }
+    });
+  }
+
+  async function handleCancel(id: string) {
+    if (busy !== null || !window.confirm('¿Cancelar esta visita? Su pase QR dejará de funcionar.')) return;
+    await runAction(`cancel:${id}`, async () => {
+      await apiFetch(`/visits/${id}/cancel`, { method: 'POST', body: {} });
+      setToast('Visita cancelada.');
+    });
+  }
+
+  async function loadBlacklist() {
+    try {
+      setBlacklist(await apiFetch<BlacklistEntry[]>('/visits/blacklist'));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'No se pudo cargar la lista de no admitidos.');
+    }
+  }
+
+  async function handleAddBlacklist(e: FormEvent) {
+    e.preventDefault();
+    await runAction('blacklist', async () => {
+      await apiFetch('/visits/blacklist', { method: 'POST', body: { nationalId: blNationalId, reason: blReason } });
+      setBlNationalId('');
+      setBlReason('');
+      await loadBlacklist();
+      setToast('Persona agregada a la lista de no admitidos.');
+    });
+  }
+
+  async function handleRemoveBlacklist(id: string) {
+    if (!window.confirm('¿Quitar a esta persona de la lista de no admitidos?')) return;
+    await runAction(`bl:${id}`, async () => {
+      await apiFetch(`/visits/blacklist/${id}`, { method: 'DELETE' });
+      await loadBlacklist();
     });
   }
 
@@ -265,11 +354,26 @@ export default function GaritaConsolePage() {
                 setActionError(null);
                 setUndeclaredReservationId(activeReservations[0]?.id ?? '');
                 setUndeclaredCount('1');
+                setUndeclaredKey(newIdempotencyKey());
                 setUndeclaredOpen(true);
               }}
             >
               <UserPlus size={16} /> Invitado extra
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="h-btn-outline"
+                style={{ minHeight: '44px', padding: '0 16px', fontSize: '14px' }}
+                onClick={() => {
+                  setActionError(null);
+                  setBlacklistOpen(true);
+                  void loadBlacklist();
+                }}
+              >
+                <Ban size={16} /> No admitidos
+              </button>
+            )}
             <button
               type="button"
               className="h-btn-primary"
@@ -411,7 +515,19 @@ export default function GaritaConsolePage() {
               visitsPager.items.map((v) => (
                 <tr key={v.id}>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{v.visitorName}</div>
+                    <div style={{ fontWeight: 600 }}>
+                      {v.visitorName}
+                      {v.exitOverdue && (
+                        <span style={{ marginLeft: '8px', fontSize: '11px', color: '#b7544d', fontWeight: 700 }}>
+                          SALIDA VENCIDA
+                        </span>
+                      )}
+                      {v.cancelledAt && (
+                        <span style={{ marginLeft: '8px', fontSize: '11px', color: '#64748b', fontWeight: 700 }}>
+                          CANCELADA
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', fontFamily: 'monospace' }}>{v.nationalId}</div>
                   </td>
                   <td>{v.plate ?? '—'}</td>
@@ -429,7 +545,7 @@ export default function GaritaConsolePage() {
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' }}>
-                      {!v.checkOutAt && (
+                      {!v.checkOutAt && !v.cancelledAt && (
                         <button
                           type="button"
                           className="h-btn-outline"
@@ -440,10 +556,22 @@ export default function GaritaConsolePage() {
                           <QrCode size={14} /> Pase QR
                         </button>
                       )}
-                      {!v.checkInAt ? (
-                        <button type="button" className="h-btn-success" style={{ minHeight: '40px' }} disabled={busy !== null} onClick={() => void handleCheckIn(v.id)}>
-                          <LogIn size={15} /> Entrada
-                        </button>
+                      {v.cancelledAt ? (
+                        <StatusBadge status="CANCELLED" />
+                      ) : !v.checkInAt ? (
+                        <>
+                          <button type="button" className="h-btn-success" style={{ minHeight: '40px' }} disabled={busy !== null} onClick={() => void handleCheckIn(v.id)}>
+                            <LogIn size={15} /> Entrada
+                          </button>
+                          {v.needsParking && (
+                            <button type="button" className="h-btn-outline" style={{ minHeight: '40px' }} disabled={busy !== null} title="Ingresar sin asignar parqueadero" onClick={() => void handleCheckIn(v.id, true)}>
+                              Sin parqueo
+                            </button>
+                          )}
+                          <button type="button" className="h-btn-outline" style={{ minHeight: '40px' }} disabled={busy !== null} title="Cancelar visita" onClick={() => void handleCancel(v.id)}>
+                            <XCircle size={14} />
+                          </button>
+                        </>
                       ) : !v.checkOutAt ? (
                         <button type="button" className="h-btn-danger" style={{ minHeight: '40px' }} disabled={busy !== null} onClick={() => void handleCheckOut(v.id)}>
                           <LogOut size={15} /> Salida
@@ -570,6 +698,11 @@ export default function GaritaConsolePage() {
                 style={{ minHeight: '44px' }}
               />
             </label>
+            {undeclaredQuote && (
+              <p style={{ margin: 0, fontSize: '13.5px', fontWeight: 600 }}>
+                Cargo a aplicar: ${(undeclaredQuote.totalCents / 100).toFixed(2)} (${(undeclaredQuote.unitCents / 100).toFixed(2)} por invitado)
+              </p>
+            )}
             {actionError && <HabitatToast type="err" text={actionError} onClose={() => setActionError(null)} />}
             <div className="h-drawer-footer">
               <button type="button" className="h-btn-outline" style={{ minHeight: '44px' }} onClick={() => setUndeclaredOpen(false)}>
@@ -583,6 +716,44 @@ export default function GaritaConsolePage() {
         )}
       </HabitatDrawer>
 
+      <HabitatDrawer
+        open={blacklistOpen}
+        title="Personas no admitidas"
+        subtitle="Se compara la cédula al registrar una visita y al validar su QR. Solo se guarda un hash y la cédula enmascarada."
+        onClose={() => setBlacklistOpen(false)}
+        width={440}
+      >
+        <form onSubmit={handleAddBlacklist} style={{ display: 'grid', gap: '12px' }}>
+          <label className="h-field">
+            Cédula / Pasaporte
+            <input required value={blNationalId} onChange={(e) => setBlNationalId(e.target.value)} className="h-input" style={{ minHeight: '44px' }} />
+          </label>
+          <label className="h-field">
+            Motivo
+            <input required minLength={3} value={blReason} onChange={(e) => setBlReason(e.target.value)} className="h-input" style={{ minHeight: '44px' }} />
+          </label>
+          {actionError && <HabitatToast type="err" text={actionError} onClose={() => setActionError(null)} />}
+          <button type="submit" className="h-btn-dark" style={{ minHeight: '44px' }} disabled={busy === 'blacklist'}>
+            {busy === 'blacklist' ? 'Guardando…' : 'Agregar a la lista'}
+          </button>
+        </form>
+        <ul style={{ listStyle: 'none', padding: 0, margin: '16px 0 0', display: 'grid', gap: '8px' }}>
+          {blacklist.length === 0 && (
+            <li style={{ fontSize: '13px', color: 'var(--muted-foreground)' }}>No hay personas en la lista.</li>
+          )}
+          {blacklist.map((b) => (
+            <li key={b.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
+              <span>
+                <strong style={{ fontFamily: 'monospace' }}>{b.nationalIdMask}</strong> · {b.reason}
+              </span>
+              <button type="button" className="h-btn-outline h-btn-sm" disabled={busy !== null} onClick={() => void handleRemoveBlacklist(b.id)}>
+                Quitar
+              </button>
+            </li>
+          ))}
+        </ul>
+      </HabitatDrawer>
+
       <QrScannerDrawer
         open={scannerOpen}
         tenantTimezone={tenantTimezone}
@@ -593,6 +764,7 @@ export default function GaritaConsolePage() {
           setActionError(null);
           setUndeclaredReservationId(reservationId);
           setUndeclaredCount('1');
+          setUndeclaredKey(newIdempotencyKey());
           setUndeclaredOpen(true);
         }}
       />

@@ -190,6 +190,17 @@ Cuando 002 y 003 estén en implementación, pidan al agente redactar los briefs 
 | Crear la app en Meta for Developers con el número de prueba | Líder técnico | Antes de la Fase 3 |
 | Comprar la línea nueva para el número del bot | Gerencia | Antes del piloto |
 
+## Prueba local de punta a punta (sin lector físico)
+
+Con Postgres local arriba (`docker compose up -d`) y las migraciones aplicadas:
+
+```bash
+pnpm smoke:e2e      # API real + gateway en modo fake + flujos completos; borra lo que crea
+pnpm demo:seed      # edificio de demostración "demo" con usuarios por rol (contraseñas una sola vez)
+```
+
+`smoke:e2e` debe terminar en `SMOKE E2E: TODO OK` (22 pasos). Cubre login + 2FA, reserva, comprobante, aprobación, credencial, QR, pull/ack del gateway, eventos del lector, apertura de puerta, revocación, visita y WhatsApp simulado. Para la prueba con el lector real en el edificio: `docs/guia-prueba-gateway-edificio.md`; para salir a producción: `docs/checklist-produccion.md`.
+
 ## Reglas de trabajo diario
 
 - Una rama por spec; pull requests pequeños por bloque de tareas.

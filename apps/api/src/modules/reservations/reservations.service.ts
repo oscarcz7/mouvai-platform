@@ -73,6 +73,31 @@ function touchedDayKeys(startsAt: string, endsAt: string, timezone: string, star
   return Array.from(keys).sort();
 }
 
+/**
+ * WS7/O5: las reglas de frecuencia (día/semana/mes) y de horas por día solo miran reservas cercanas al
+ * inicio solicitado; las reservas pasadas de hace más de ~45 días no cambian ninguna decisión. El límite
+ * superior queda abierto (reservas futuras activas, solapes). Devuelve null si la fecha no es válida.
+ */
+export const EXISTING_LOOKBACK_DAYS = 45;
+export function existingWindowStart(startsAt: string | Date): Date | null {
+  const start = new Date(startsAt);
+  if (Number.isNaN(start.getTime())) return null;
+  return new Date(start.getTime() - EXISTING_LOOKBACK_DAYS * 24 * 60 * 60_000);
+}
+
+/** WS7/O5: la restricción EXCLUDE de la BD rechazó un solape que las reglas no vieron (carrera extrema). */
+export const SLOT_OVERLAP_CONSTRAINT = 'reservation_amenity_slots_no_overlap';
+export function isSlotOverlapViolation(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.message} ${String((err as { cause?: unknown }).cause ?? '')}` : String(err);
+  return text.includes(SLOT_OVERLAP_CONSTRAINT);
+}
+function rethrowSlotConflict(err: unknown): never {
+  if (isSlotOverlapViolation(err)) {
+    throw new DomainError('SLOT_TAKEN', REJECTION_MESSAGES_ES['SLOT_TAKEN'], 409, { reason: 'DB_CONSTRAINT' });
+  }
+  throw err;
+}
+
 @Injectable()
 export class ReservationsService {
   constructor(
@@ -86,6 +111,7 @@ export class ReservationsService {
     input: CreateReservationInput,
     now: Date,
   ): Promise<EvaluationInput> {
+    const windowStart = existingWindowStart(input.startsAt);
     const [
       tenant,
       settings,
@@ -116,6 +142,7 @@ export class ReservationsService {
         where: {
           tenantId: ctx.tenantId,
           ...(input.excludeReservationId ? { id: { not: input.excludeReservationId } } : {}),
+          ...(windowStart ? { endsAt: { gte: windowStart } } : {}),
           status: {
             in: ['PENDING_APPROVAL', 'PENDING_PAYMENT', 'IN_REVIEW', 'CONFIRMED', 'COMPLETED', 'ADMIN_BLOCK'],
           },
@@ -399,7 +426,7 @@ export class ReservationsService {
       }
 
       return created;
-    });
+    }).catch(rethrowSlotConflict);
   }
 
   async listCalendar(
@@ -476,7 +503,7 @@ export class ReservationsService {
         },
       });
       return block;
-    });
+    }).catch(rethrowSlotConflict);
   }
 
   async cancel(
@@ -1041,7 +1068,7 @@ export class ReservationsService {
       }
 
       return updated;
-    });
+    }).catch(rethrowSlotConflict);
   }
 
   async expirePendingReservations(ctx: TenantContext, now: Date = new Date()): Promise<number> {

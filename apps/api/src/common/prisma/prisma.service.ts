@@ -1,12 +1,20 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { type TenantContext } from '@mouvai/domain';
+import { withRetry } from '../resilience/retry.js';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     if (process.env['DATABASE_URL']) {
-      await this.$connect();
+      // Neon puede estar suspendido por inactividad: la primera conexión reintenta antes de abortar el arranque.
+      await withRetry(() => this.$connect(), {
+        attempts: Number(process.env['DB_CONNECT_ATTEMPTS'] ?? 5),
+        baseDelayMs: 1_000,
+        onRetry: (attempt) => {
+          process.stderr.write(`${JSON.stringify({ severity: 'WARNING', event: 'db.connect_retry', attempt })}\n`);
+        },
+      });
     }
   }
 

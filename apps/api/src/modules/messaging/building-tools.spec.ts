@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CANCEL_BUTTON_ID, CONFIRM_BUTTON_ID, createBuildingTools } from './building-tools.js';
+import { CANCEL_BUTTON_ID, CONFIRM_BUTTON_ID, confirmCancelButtons, createBuildingTools } from './building-tools.js';
 import { ConversationStateService } from './conversation-state.service.js';
 import { chunkManualText } from './manual-search.service.js';
 import { PendingBookingStore, type Resident } from './reservation-tools.js';
@@ -113,13 +113,14 @@ describe('createBuildingTools', () => {
       plate: 'PBA-1234',
     });
     expect(proposal).toContain('Ana López');
-    expect(tools1.consumeReplyButtons?.()).toEqual([
-      { id: CONFIRM_BUTTON_ID, title: 'Confirmar' },
-      { id: CANCEL_BUTTON_ID, title: 'Cancelar' },
+    expect(tools1.consumeReplyButtons?.()).toEqual(confirmCancelButtons('m1'));
+    expect(confirmCancelButtons('m1')).toEqual([
+      { id: `${CONFIRM_BUTTON_ID}:m1`, title: 'Confirmar' },
+      { id: `${CANCEL_BUTTON_ID}:m1`, title: 'Cancelar' },
     ]);
 
     const tools2 = createBuildingTools(deps, resident, 'm2');
-    const confirmed = await tools2.preempt!('Confirmar', CONFIRM_BUTTON_ID);
+    const confirmed = await tools2.preempt!('Confirmar', `${CONFIRM_BUTTON_ID}:m1`);
     expect(confirmed).toContain('¡Listo, Carlos!');
     expect(confirmed).toContain('Ana López');
     expect(confirmed).toContain('http://localhost:3000/passes/visit/sample-token');

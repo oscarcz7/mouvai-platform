@@ -89,6 +89,8 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
 
   it('verifies billing R04/R05 enforcement, payment proof approval + receipt, garita parking overtime, incidents 48h dedupe, and audit reports', async () => {
     const now = new Date('2026-11-23T10:00:00-05:00');
+    // F2: a proof cannot be approved by whoever registered it.
+    const approver: TenantContext = { ...ctx, actorId: 'test-approver' };
 
     // 1. R05: Without deposit, booking Lounge fails with DEPOSIT_INCOMPLETE
     const noDepositSim = await reservationsService.simulate(
@@ -113,9 +115,21 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
       amountCents: 20000,
       reason: 'Depósito inicial',
     });
-    await billingService.generateMonthlyFees(ctx, { billingMonth: '2026-08', dueDate: '2026-08-10T00:00:00Z' });
-    await billingService.generateMonthlyFees(ctx, { billingMonth: '2026-09', dueDate: '2026-09-10T00:00:00Z' });
-    await billingService.generateMonthlyFees(ctx, { billingMonth: '2026-10', dueDate: '2026-10-10T00:00:00Z' });
+    await billingService.generateMonthlyFees(
+      ctx,
+      { billingMonth: '2026-08', dueDate: '2026-08-10T00:00:00Z' },
+      new Date('2026-08-15T12:00:00Z'), // F12: only the current month +/- 1 can be billed
+    );
+    await billingService.generateMonthlyFees(
+      ctx,
+      { billingMonth: '2026-09', dueDate: '2026-09-10T00:00:00Z' },
+      new Date('2026-09-15T12:00:00Z'), // F12: only the current month +/- 1 can be billed
+    );
+    await billingService.generateMonthlyFees(
+      ctx,
+      { billingMonth: '2026-10', dueDate: '2026-10-10T00:00:00Z' },
+      new Date('2026-10-15T12:00:00Z'), // F12: only the current month +/- 1 can be billed
+    );
 
     const arrearsSim = await reservationsService.simulate(
       ctx,
@@ -140,7 +154,7 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
       amountCents: 20000,
       transferDate: '2026-11-23T09:00:00Z',
       reference: 'TRF-998877',
-    });
+    }, now);
     expect(submitted.possibleDuplicate).toBe(false);
 
     const dup = await billingService.submitPaymentProof(ctx, {
@@ -150,10 +164,11 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
       amountCents: 20000,
       transferDate: '2026-11-23T09:00:00Z',
       reference: 'TRF-998877',
-    });
+    }, now);
     expect(dup.possibleDuplicate).toBe(true);
+    expect(dup.proof.duplicateOfId).toBe(submitted.proof.id);
 
-    const approved = await billingService.approvePaymentProof(ctx, submitted.proof.id, now);
+    const approved = await billingService.approvePaymentProof(approver, submitted.proof.id, now);
     expect(approved.receipt.receiptCode).toBe('REC-000001');
 
     // 4. Now create BBQ + Lounge combo (PENDING_PAYMENT) -> submit proof -> approve -> auto CONFIRMED + REC-000002
@@ -180,8 +195,8 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
       amountCents: 100,
       transferDate: '2026-11-23T10:30:00Z',
       reference: 'TRF-UNDER-1',
-    });
-    const underApproved = await billingService.approvePaymentProof(ctx, underProof.proof.id, now);
+    }, now);
+    const underApproved = await billingService.approvePaymentProof(approver, underProof.proof.id, now);
     expect(underApproved.receipt.receiptCode).toBe('REC-000002');
     expect(underApproved.reservationConfirmed).toBe(false);
     expect(underApproved.outstandingCents).toBeGreaterThan(0);
@@ -196,8 +211,8 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
       amountCents: 5000,
       transferDate: '2026-11-23T11:00:00Z',
       reference: 'TRF-COMBO-50',
-    });
-    const comboApproved = await billingService.approvePaymentProof(ctx, comboProof.proof.id, now);
+    }, now);
+    const comboApproved = await billingService.approvePaymentProof(approver, comboProof.proof.id, now);
     expect(comboApproved.receipt.receiptCode).toBe('REC-000003');
     expect(comboApproved.reservationConfirmed).toBe(true);
 
@@ -206,11 +221,11 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
     expect(updatedRes?.status).toBe('CONFIRMED');
 
     // 4b. Reviewed proofs are immutable: no second approval, no rejecting an approved proof
-    await expect(billingService.approvePaymentProof(ctx, comboProof.proof.id, now)).rejects.toMatchObject({
+    await expect(billingService.approvePaymentProof(approver, comboProof.proof.id, now)).rejects.toMatchObject({
       code: 'PAYMENT_PROOF_ALREADY_REVIEWED',
     });
     await expect(
-      billingService.rejectPaymentProof(ctx, comboProof.proof.id, 'Error', now),
+      billingService.rejectPaymentProof(approver, comboProof.proof.id, 'Error', now),
     ).rejects.toMatchObject({ code: 'PAYMENT_PROOF_ALREADY_REVIEWED' });
 
     // 4d. Deposit deductions cannot exceed the balance (no silent clamp)

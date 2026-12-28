@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ServiceUnavailableException } from '@nestjs/common';
 import { HealthController } from './health.controller.js';
+import { type JobQueue } from '../../common/queue/job-queue.interface.js';
 import { type PrismaService } from '../../common/prisma/prisma.service.js';
 
 describe('HealthController', () => {
@@ -26,5 +27,32 @@ describe('HealthController', () => {
     } as unknown as PrismaService;
     const controller = new HealthController(prisma);
     await expect(controller.ready()).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('reports queue ok when the queue is running', async () => {
+    const prisma = { $queryRaw: vi.fn().mockResolvedValue([1]) } as unknown as PrismaService;
+    const queue = { isRunning: () => true } as unknown as JobQueue;
+    const result = await new HealthController(prisma, queue).ready();
+    expect(result.queue).toBe('ok');
+  });
+
+  it('returns 503 when the queue is down in a real (non-test) environment', async () => {
+    const prisma = { $queryRaw: vi.fn().mockResolvedValue([1]) } as unknown as PrismaService;
+    const queue = { isRunning: () => false } as unknown as JobQueue;
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('DATABASE_URL', 'postgresql://x');
+    vi.stubEnv('WORKER_ENABLED', 'true');
+    try {
+      await expect(new HealthController(prisma, queue).ready()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not fail on a down queue when running as test or without worker', async () => {
+    const prisma = { $queryRaw: vi.fn().mockResolvedValue([1]) } as unknown as PrismaService;
+    const queue = { isRunning: () => false } as unknown as JobQueue;
+    const result = await new HealthController(prisma, queue).ready();
+    expect(result.queue).toBe('down');
   });
 });

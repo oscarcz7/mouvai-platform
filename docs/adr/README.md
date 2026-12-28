@@ -15,3 +15,4 @@ Plantilla: `0000-plantilla.md`.
 | 0007 | Colas en PostgreSQL (pg-boss) para el piloto | Aceptada |
 | 0008 | Confirmar reservas con cargo de limpieza (configurable por edificio) | Aceptada (provisional) |
 | 0009 | Repositorio documental por edificio y onboarding asistido por IA | Aceptada |
+| 0010 | Modelo propio vs API de Anthropic (umbrales y costos) | Aceptada |

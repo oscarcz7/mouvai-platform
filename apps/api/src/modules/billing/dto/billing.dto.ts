@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import {
+  IsBoolean,
   IsIn,
   IsISO8601,
   IsInt,
@@ -133,6 +134,40 @@ export class SubmitPaymentProofDto {
   @IsString()
   @MaxLength(100)
   fileMimeType?: string;
+
+  /** Beneficiary account / name read from the proof (compared with the building's bank accounts). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  recipientAccount?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  recipientName?: string;
+}
+
+export class ApprovePaymentProofDto {
+  /** Explicit confirmation to approve a possible duplicate. */
+  @IsOptional()
+  @IsBoolean()
+  confirmDuplicate?: boolean;
+
+  /** SUPERADMIN justification to approve a proof they registered themselves. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  overrideReason?: string;
+}
+
+export class VoidMonthlyFeesDto {
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'billingMonth debe tener formato YYYY-MM.' })
+  billingMonth!: string;
+
+  // Length (after trim) is enforced by the service (VOID_REASON_REQUIRED).
+  @IsString()
+  @MaxLength(500)
+  reason!: string;
 }
 
 export class RejectPaymentProofDto {

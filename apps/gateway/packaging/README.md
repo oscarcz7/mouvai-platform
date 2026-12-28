@@ -19,10 +19,13 @@ Este paquete es **autocontenido** (cero dependencias npm). Solo requiere **Node.
      rechaza (ack con error) sin tocar la red. Loopback, link-local y `0.0.0.0` nunca se permiten.
    - `GATEWAY_ALLOW_REMOTE_OPEN`: `false` por defecto; los comandos `OPEN_DOOR` de la nube se rechazan
      salvo que lo pongas en `true`.
+   - `GATEWAY_EVENTS_ENABLED` (default `true`), `GATEWAY_EVENTS_POLL_MS` (default 5000) y `GATEWAY_STATE_FILE` (default `gateway-state.json`): el gateway lee los eventos de acceso del lector (ISAPI AcsEvent), guarda cursor y cola local en ese archivo y los envía a la API con reintento/backoff; la API deduplica por `externalEventId`.
    - Lectores HTTPS con certificado autofirmado: fija la huella (`fingerprint256`) o la CA (`caFile`) por
      lector en `readers.json`. La verificación TLS nunca se desactiva.
 
-Ver `.env.example` para todas las variables.
+Ver `.env.example` para todas las variables. Guía paso a paso para la instalación en el edificio (con lector Hikvision DS-K1T344EBFWX-E1, checklist de aceptación y solución de fallas): `docs/guia-prueba-gateway-edificio.md`.
+
+> Sin lector físico puedes ensayar con `GATEWAY_MODE=fake` y `GATEWAY_FAKE_SCAN_FILE` (cada línea JSON agregada al archivo simula un escaneo).
 
 > Comandos `PURGE`: este gateway responde `ok:false` ("not implemented") hasta confirmar en la PoC los
 > recursos ISAPI de búsqueda/borrado por prefijo. `PING` consulta realmente el lector.

@@ -1,3 +1,4 @@
+import { getPassSigningSecret } from '../../common/security/secrets.js';
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
 export interface PassTokenPayload {
@@ -39,11 +40,7 @@ export function buildVisitPassUrl(token: string): string {
 }
 
 function getSigningSecret(): string {
-  return (
-    process.env['PASS_SIGNING_SECRET'] ||
-    process.env['JWT_SECRET'] ||
-    'dev-mouvai-pass-signing-secret-change-me'
-  );
+  return getPassSigningSecret();
 }
 
 /**

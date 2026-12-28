@@ -43,6 +43,9 @@ export interface ConversationHistoryItem {
   text: string;
 }
 
+/** WS6/A4: resumen del turno entregado una sola vez al terminar (también si falló). */
+export type { AgentTurnMetrics } from './ai-usage.js';
+
 export interface ConversationTurn {
   tenantId: string;
   /** Resident's wa_id. Used to identify the person; never logged. */
@@ -58,6 +61,10 @@ export interface ConversationTurn {
   dynamicContext?: string;
   /** Building IANA timezone (defaults to America/Guayaquil when omitted). */
   timezone?: string;
+  /** WS5/W4: called after every model call with its token usage so the daily budget can be tracked. */
+  onUsage?(usage: { inputTokens: number; outputTokens: number }): void;
+  /** WS6/A4: latencia, costo estimado y errores de herramientas del turno (sin PII). */
+  onMetrics?(metrics: import('./ai-usage.js').AgentTurnMetrics): void;
 }
 
 /**

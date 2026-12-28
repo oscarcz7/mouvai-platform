@@ -154,6 +154,10 @@ export class UpsertReaderDto implements UpsertReaderInput {
   @MaxLength(128)
   firmware?: string;
 
+  @IsOptional()
+  @IsBoolean()
+  isGuardhouse?: boolean;
+
   @IsArray()
   @ArrayMaxSize(200)
   @ArrayUnique()
@@ -231,6 +235,12 @@ export class GatewayEventDto implements GatewayEventInput {
 
   @IsISO8601()
   occurredAt!: string;
+
+  /** Id único del evento en el lector (serialNo ISAPI); clave de idempotencia por tenant+lector. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  externalEventId?: string;
 
   @Allow()
   @IsOptional()

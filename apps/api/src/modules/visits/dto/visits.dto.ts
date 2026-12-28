@@ -48,6 +48,55 @@ export class CheckInVisitDto {
   @IsInt()
   @Min(1)
   parkingSpot?: number;
+
+  /** V2: admit the visitor without a parking spot (full lot, no parking configured). */
+  @IsOptional()
+  @IsBoolean()
+  skipParking?: boolean;
+
+  /** V3: admin-only authorisation to admit outside the validity window; the reason is audited. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  overrideReason?: string;
+}
+
+/** V7: register + check in atomically. */
+export class RegisterAndCheckInDto extends RegisterVisitDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  parkingSpot?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  skipParking?: boolean;
+}
+
+export class CheckOutVisitDto {
+  /** V1: admin-only; charges the full overtime even if it exceeds `maxBilledHours`. */
+  @IsOptional()
+  @IsBoolean()
+  confirmFullCharge?: boolean;
+}
+
+export class CancelVisitDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}
+
+export class AddBlacklistDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(32)
+  nationalId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  reason!: string;
 }
 
 export class RegisterUndeclaredGuestsDto {
@@ -60,6 +109,12 @@ export class RegisterUndeclaredGuestsDto {
   @IsInt()
   @Min(1)
   count!: number;
+
+  /** Client-generated key: the same key never charges twice. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  idempotencyKey?: string;
 }
 
 /** Validates the optional ?search= query param (rejects repeated params / absurd lengths). */

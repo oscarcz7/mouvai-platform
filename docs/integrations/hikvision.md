@@ -75,3 +75,37 @@ Antes de implementar cada llamada, verifica el recurso, los campos y la versión
 - Red de lectores en VLAN propia; el gateway es el único con acceso a ella.
 - Credenciales de administrador de los lectores en el almacén cifrado del gateway, nunca en la nube en texto plano.
 - El gateway nunca acepta conexiones entrantes desde internet.
+
+## Contrato gateway -> API (WS3, actualizado 2026-12)
+
+Todas las llamadas usan `x-gateway-token` (el tenant sale del token).
+
+### `GET /access/gateway/commands?limit=N`
+- Reclamo atómico (`FOR UPDATE SKIP LOCKED`): dos pulls concurrentes nunca reciben el mismo comando.
+- Cada comando trae `expiresAt` (ISO o `null`). `OPEN_DOOR` vive 45 s: el API no entrega órdenes vencidas y el gateway **debe** descartar (ack `ok:false`) un `OPEN_DOOR` cuyo `expiresAt` ya pasó.
+- `reader` puede venir de una foto (`payload.readerSnapshot`) cuando el lector fue eliminado y se debe revocar igualmente una credencial cargada en él.
+- `REVOKE_CREDENTIAL` fallido se reintenta con backoff (30 s, 1 min, 2 min... tope 15 min) hasta 8 intentos; luego queda `FAILED` definitivo, con auditoría `GATEWAY_REVOKE_FAILED_FINAL`. Recuperación manual: `POST /access/credentials/:id/retry-revoke` (ADMIN).
+
+### `POST /access/gateway/commands/:id/ack` `{ ok, error? }`
+- ACK repetido de un comando ya confirmado es idempotente.
+- Un ACK tardío de `UPSERT_CREDENTIAL` no pisa una credencial en `REVOKE_PENDING`/`REVOKED`.
+
+### `POST /access/gateway/heartbeat` `{ readers: [{ readerId|code, online, firmware? }] }`
+- Debe enviarse cada ~60 s aunque no haya lectores. Si el API no recibe heartbeat durante `GATEWAY_OFFLINE_ALERT_MINUTES` (por defecto 10) emite una alerta (`gateway.offline` en logs, auditoría `GATEWAY_OFFLINE_ALERT`) y marca los lectores OFFLINE. Estado: `GET /access/health`.
+- Las credenciales cargadas en el lector llevan su propia vigencia (`validTo`), que limita el riesgo mientras el gateway esté caído.
+
+### `POST /access/gateway/events` `{ events: [...] }`  (campo nuevo `externalEventId`)
+```jsonc
+{
+  "readerCode": "GATE-1",            // o readerId
+  "externalEventId": "10234",        // NUEVO. Id único del evento en el lector (p. ej. serialNo ISAPI).
+  "result": "GRANTED",               // GRANTED | DENIED
+  "occurredAt": "2026-12-27T15:00:00.000Z",
+  "employeeNo": "NXAB12CD34",        // opcional
+  "credentialCode": "4829103847",    // opcional
+  "rawPayload": {}                   // opcional, sin PII
+}
+```
+- Idempotencia: única por `(tenant, lector, externalEventId)`. Reenviar el mismo evento (reintento, reinicio del gateway, cursor repetido) no duplica; la respuesta es `{ inserted, duplicates }`.
+- Si el gateway no envía `externalEventId`, el API deriva una clave natural (`nat:<sha256>` de lector+empleado+código+resultado+instante), así que los gateways antiguos siguen funcionando.
+- El gateway (G6) debe enviar siempre `externalEventId` = `serialNo` del evento ISAPI y persistir su cursor para reanudar tras un corte.

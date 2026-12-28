@@ -2,7 +2,9 @@ import { isIP } from 'node:net';
 import type {
   AccessControlDevice,
   CredentialUpsertPayload,
+  DeviceAccessEvent,
   DeviceStatus,
+  FetchEventsOptions,
   StatusOptions,
 } from './device.interface.js';
 import { DigestClient, type DigestCredentials, type FetchLike } from './digest-fetch.js';
@@ -51,6 +53,41 @@ export function formatHikvisionLocalTime(date: Date, timezone = 'America/Guayaqu
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
   const hour = get('hour') === '24' ? '00' : get('hour');
   return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}:${get('second')}`;
+}
+
+/** Minor codes de eventos de control de acceso (major 5) que son un paso concedido. TODO(isapi): verificar con el firmware real. */
+const GRANTED_MINORS = new Set([1, 2, 15, 38, 75, 104]);
+/** Minor codes de rechazo (tarjeta/rostro no válidos, sin permiso, fuera de horario, etc.). */
+const DENIED_MINORS = new Set([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 39, 40, 41, 76, 80]);
+const ACCESS_CONTROL_MAJOR = 5;
+
+/** Convierte un item de AcsEvent.InfoList en un evento normalizado; null si no es de paso/rechazo. */
+export function parseAcsEventItem(item: Record<string, unknown>): DeviceAccessEvent | null {
+  const major = Number(item['major']);
+  const minor = Number(item['minor']);
+  if (major !== ACCESS_CONTROL_MAJOR) return null;
+  const result = GRANTED_MINORS.has(minor) ? 'GRANTED' : DENIED_MINORS.has(minor) ? 'DENIED' : null;
+  if (!result) return null;
+  const serialNo = item['serialNo'];
+  if (serialNo === undefined || serialNo === null || String(serialNo).trim() === '') return null;
+  const occurredAt = new Date(String(item['time'] ?? ''));
+  if (Number.isNaN(occurredAt.getTime())) return null;
+  const employeeNo = String(item['employeeNoString'] ?? '').trim();
+  const cardNo = String(item['cardNo'] ?? '').trim();
+  return {
+    externalEventId: String(serialNo).slice(0, 128),
+    result,
+    occurredAt,
+    ...(employeeNo ? { employeeNo: employeeNo.slice(0, 128) } : {}),
+    ...(cardNo ? { credentialCode: cardNo.slice(0, 256) } : {}),
+    raw: {
+      major,
+      minor,
+      ...(item['currentVerifyMode'] !== undefined
+        ? { currentVerifyMode: String(item['currentVerifyMode']).slice(0, 32) }
+        : {}),
+    },
+  };
 }
 
 /**
@@ -223,5 +260,53 @@ export class HikvisionIsapiDevice implements AccessControlDevice {
       const errBody = await res.text().catch(() => '');
       throw new Error(`Hikvision RemoteControl failed (${res.status}): ${errBody.slice(0, 300)}`);
     }
+  }
+
+  /**
+   * Lee eventos de acceso vía ISAPI AcsEvent (paginado). Solo lectura.
+   * TODO(isapi): confirmar campos/paginación en el firmware real (searchResultPosition, responseStatusStrg).
+   */
+  async fetchEvents(opts: FetchEventsOptions): Promise<DeviceAccessEvent[]> {
+    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 200);
+    const now = new Date();
+    const out: DeviceAccessEvent[] = [];
+    const searchID = `mouvai-${now.getTime()}`;
+    let position = 0;
+    for (let page = 0; page < 20 && out.length < limit; page++) {
+      const res = await this.request('/ISAPI/AccessControl/AcsEvent?format=json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          AcsEventCond: {
+            searchID,
+            searchResultPosition: position,
+            maxResults: 30,
+            major: ACCESS_CONTROL_MAJOR,
+            minor: 0,
+            startTime: formatHikvisionLocalTime(opts.since, this.timezone),
+            endTime: formatHikvisionLocalTime(new Date(now.getTime() + 60_000), this.timezone),
+          },
+        }),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        throw new Error(`Hikvision AcsEvent HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as {
+        AcsEvent?: {
+          responseStatusStrg?: string;
+          numOfMatches?: number;
+          InfoList?: Array<Record<string, unknown>>;
+        };
+      };
+      const list = json.AcsEvent?.InfoList ?? [];
+      for (const item of list) {
+        const ev = parseAcsEventItem(item);
+        if (ev) out.push(ev);
+      }
+      position += list.length;
+      if (list.length === 0 || json.AcsEvent?.responseStatusStrg !== 'MORE') break;
+    }
+    return out.sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime()).slice(0, limit);
   }
 }

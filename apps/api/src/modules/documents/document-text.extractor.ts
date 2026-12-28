@@ -1,3 +1,4 @@
+import { resolveExtractModel } from '../messaging/ai-models.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { inflateRawSync, inflateSync } from 'node:zlib';
 
@@ -131,7 +132,7 @@ async function extractPdfWithClaude(buffer: Buffer): Promise<string | null> {
   if (!apiKey) return null;
   try {
     const client = new Anthropic({ apiKey });
-    const model = process.env['WA_EXTRACT_MODEL'] || 'claude-sonnet-4-5-20250929';
+    const model = resolveExtractModel();
     const response = await client.messages.create({
       model,
       max_tokens: 8192,

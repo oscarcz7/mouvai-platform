@@ -1,0 +1,59 @@
+# Blueprint de Render para la API de mouvAI (WS7/O1). Los secretos NO van aquí: `sync: false`
+# hace que Render los pida en el panel al crear el servicio. Ver docs/variables-entorno.md.
+services:
+  - type: web
+    name: mouvai-api
+    runtime: docker
+    region: virginia
+    # starter = always-on. El plan free se duerme y detiene colas y crons (docs/runbook-produccion.md, O4).
+    plan: starter
+    branch: main
+    dockerfilePath: apps/api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: false # el despliegue lo dispara .github/workflows/deploy-render.yml (CI verde + /health)
+    preDeployCommand: DATABASE_URL="$DATABASE_MIGRATION_URL" ./node_modules/.bin/prisma migrate deploy --schema=prisma/schema.prisma
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PLATFORM_NAME
+        value: mouvAI
+      - key: APP_TIMEZONE_DEFAULT
+        value: America/Guayaquil
+      - key: WORKER_ENABLED
+        value: "true"
+      - key: MAIL_DRIVER
+        value: console
+      - key: COOKIE_SAME_SITE
+        value: lax
+      # Neon: la migración usa el usuario dueño (conexión directa, sin -pooler); la app, mouvai_app.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_MIGRATION_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: PASS_SIGNING_SECRET
+        sync: false
+      - key: DOCUMENT_DOWNLOAD_SECRET
+        sync: false
+      - key: GATEWAY_API_TOKEN
+        sync: false
+      - key: WEB_URL
+        sync: false
+      - key: PUBLIC_WEB_URL
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: WA_WABA_ID
+        sync: false
+      - key: WA_ACCESS_TOKEN
+        sync: false
+      - key: WA_APP_SECRET
+        sync: false
+      - key: WA_VERIFY_TOKEN
+        sync: false

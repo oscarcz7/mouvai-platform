@@ -4,6 +4,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  Logger,
   Post,
   Query,
   Req,
@@ -24,6 +25,8 @@ interface RawRequest {
  */
 @Controller('webhooks/whatsapp')
 export class MessagingController {
+  private readonly logger = new Logger(MessagingController.name);
+
   constructor(private readonly inbound: InboundService) {}
 
   @Public()
@@ -53,7 +56,15 @@ export class MessagingController {
     if (!verifyWhatsAppSignature(req.rawBody, signature, secret)) {
       throw new UnauthorizedException('Firma del webhook inválida.');
     }
-    const payload: unknown = JSON.parse(req.rawBody!.toString('utf8'));
+    // W8: the signature is valid, so a malformed body is Meta's problem, not ours: answer 200 so Meta
+    // does not retry the same broken payload for days, and leave a trace without the body.
+    let payload: unknown;
+    try {
+      payload = JSON.parse(req.rawBody?.toString('utf8') ?? '');
+    } catch {
+      this.logger.warn(JSON.stringify({ event: 'wa.invalid_json_payload', bytes: req.rawBody?.length ?? 0 }));
+      return { ok: true };
+    }
     await this.inbound.handlePayload(payload);
     return { ok: true };
   }

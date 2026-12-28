@@ -16,6 +16,7 @@ import {
   parseDigestChallenge,
   type FetchLike,
 } from './digest-fetch.js';
+import { MemoryEventStore } from './event-store.js';
 import { FakeDevice } from './fake-device.js';
 import {
   ApiError,
@@ -26,7 +27,11 @@ import {
   type ApiClient,
   type PulledCommand,
 } from './gateway.js';
-import { formatHikvisionLocalTime, HikvisionIsapiDevice } from './hikvision-isapi.device.js';
+import {
+  formatHikvisionLocalTime,
+  HikvisionIsapiDevice,
+  parseAcsEventItem,
+} from './hikvision-isapi.device.js';
 import { normalizeFingerprint } from './reader-transport.js';
 
 const silentLog = { info: () => undefined, error: () => undefined };
@@ -575,5 +580,154 @@ describe('Digest auth', () => {
     await expect(
       client.request('http://192.168.1.64/x', { method: 'PUT', body: '{"a":1}' }),
     ).rejects.toThrow(/refusing to send request body/);
+  });
+});
+
+describe('G6 eventos de acceso (gateway -> API)', () => {
+  function evSetup(apiImpl?: ApiClient['request'], store = new MemoryEventStore()) {
+    const device = new FakeDevice('GYM', 'NX');
+    const sent: Array<{ events: Array<Record<string, unknown>> }> = [];
+    let now = 1_000_000_000_000;
+    const api: ApiClient = {
+      request: (apiImpl ??
+        (async (_p: string, init?: { body?: unknown }) => {
+          sent.push(init?.body as { events: Array<Record<string, unknown>> });
+          return {} as never;
+        })) as ApiClient['request'],
+    };
+    const gw = new Gateway(
+      baseConfig({ mode: 'fake', allowlist: [{ ip: '192.168.1.64', port: 80, code: 'GYM' }] }),
+      api,
+      () => device,
+      silentLog,
+      store,
+      () => now,
+    );
+    return { gw, device, sent, store, advance: (ms: number) => (now += ms), now: () => now };
+  }
+
+  it('lee eventos del lector y los envía con externalEventId y readerCode', async () => {
+    const { gw, device, sent, now } = evSetup();
+    device.simulateEvent({
+      result: 'GRANTED',
+      occurredAt: new Date(now() - 1000),
+      employeeNo: 'NX1',
+      externalEventId: '77',
+    });
+    await gw.eventsOnce();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.events[0]).toMatchObject({
+      readerCode: 'GYM',
+      result: 'GRANTED',
+      externalEventId: '77',
+      employeeNo: 'NX1',
+    });
+    expect(gw.queuedEvents).toBe(0);
+  });
+
+  it('no reencola el mismo evento releído por el solapamiento del cursor', async () => {
+    const { gw, device, sent, now } = evSetup();
+    device.simulateEvent({ result: 'DENIED', occurredAt: new Date(now() - 1000), externalEventId: '1' });
+    await gw.eventsOnce();
+    await gw.eventsOnce();
+    const total = sent.flatMap((b) => b.events).filter((e) => e['externalEventId'] === '1');
+    expect(total).toHaveLength(1);
+  });
+
+  it('con la API caída conserva la cola, aplica backoff y reintenta al recuperarse', async () => {
+    let fail = true;
+    const delivered: Array<Record<string, unknown>> = [];
+    const { gw, device, advance, now } = evSetup(async (_p: string, init?: { body?: unknown }) => {
+      if (fail) throw new ApiError('API request failed: timeout');
+      delivered.push(...(init!.body as { events: Array<Record<string, unknown>> }).events);
+      return {} as never;
+    });
+    device.simulateEvent({ result: 'GRANTED', occurredAt: new Date(now() - 500), externalEventId: 'a' });
+    await gw.eventsOnce();
+    expect(gw.queuedEvents).toBe(1);
+    // Dentro de la ventana de backoff no se reintenta
+    fail = false;
+    await gw.eventsOnce();
+    expect(delivered).toHaveLength(0);
+    advance(3000);
+    await gw.eventsOnce();
+    expect(delivered.map((e) => e['externalEventId'])).toEqual(['a']);
+    expect(gw.queuedEvents).toBe(0);
+  });
+
+  it('un 400 permanente descarta el lote y no bloquea la cola', async () => {
+    const { gw, device, now } = evSetup(async () => {
+      throw new ApiError('API 400: bad', 400);
+    });
+    device.simulateEvent({ result: 'GRANTED', occurredAt: new Date(now() - 500), externalEventId: 'x' });
+    await gw.eventsOnce();
+    expect(gw.queuedEvents).toBe(0);
+  });
+
+  it('persiste cursor y cola: un gateway nuevo con el mismo store retoma sin perder eventos', async () => {
+    const store = new MemoryEventStore();
+    const first = evSetup(async () => {
+      throw new ApiError('down');
+    }, store);
+    first.device.simulateEvent({
+      result: 'GRANTED',
+      occurredAt: new Date(first.now() - 500),
+      externalEventId: 'p1',
+    });
+    await first.gw.eventsOnce();
+    expect(store.load().queue).toHaveLength(1);
+    expect(Object.keys(store.load().cursors)).toEqual(['GYM']);
+
+    const second = evSetup(undefined, store);
+    expect(second.gw.queuedEvents).toBe(1);
+    await second.gw.eventsOnce();
+    expect(second.sent.flatMap((b) => b.events).map((e) => e['externalEventId'])).toContain('p1');
+    expect(second.gw.queuedEvents).toBe(0);
+  });
+
+  it('lector offline no rompe el ciclo ni pierde el cursor', async () => {
+    const { gw, device } = evSetup();
+    device.online = false;
+    await expect(gw.eventsOnce()).resolves.toBeUndefined();
+    expect(gw.queuedEvents).toBe(0);
+  });
+
+  it('parseAcsEventItem mapea concedido/rechazado e ignora eventos ajenos o sin serialNo', () => {
+    const base = { major: 5, time: '2026-12-01T10:00:00-05:00', serialNo: 12, employeeNoString: 'NX9', cardNo: 'QR1' };
+    expect(parseAcsEventItem({ ...base, minor: 75 })).toMatchObject({
+      result: 'GRANTED',
+      externalEventId: '12',
+      employeeNo: 'NX9',
+      credentialCode: 'QR1',
+    });
+    expect(parseAcsEventItem({ ...base, minor: 76 })?.result).toBe('DENIED');
+    expect(parseAcsEventItem({ ...base, minor: 9999 })).toBeNull();
+    expect(parseAcsEventItem({ ...base, major: 3, minor: 75 })).toBeNull();
+    expect(parseAcsEventItem({ ...base, minor: 75, serialNo: undefined })).toBeNull();
+    expect(parseAcsEventItem({ ...base, minor: 75, time: 'x' })).toBeNull();
+  });
+
+  it('HikvisionIsapiDevice.fetchEvents pagina AcsEvent y devuelve eventos ordenados', async () => {
+    const pages = [
+      { AcsEvent: { responseStatusStrg: 'MORE', InfoList: [{ major: 5, minor: 75, serialNo: 2, time: '2026-12-01T10:00:02-05:00' }] } },
+      { AcsEvent: { responseStatusStrg: 'OK', InfoList: [{ major: 5, minor: 76, serialNo: 3, time: '2026-12-01T10:00:03-05:00' }, { major: 5, minor: 1, serialNo: 1, time: '2026-12-01T10:00:01-05:00' }] } },
+    ];
+    let i = 0;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const auth = (init.headers as Record<string, string> | undefined)?.['Authorization'];
+      if (!auth) {
+        return new Response('', {
+          status: 401,
+          headers: { 'WWW-Authenticate': 'Digest realm="r", nonce="n", qop="auth"' },
+        });
+      }
+      return new Response(JSON.stringify(pages[i++]), { status: 200 });
+    };
+    const dev = new HikvisionIsapiDevice({
+      protocol: 'http', ip: '192.168.1.64', port: 80,
+      credentials: { username: 'u', password: 'p' }, fetchImpl,
+    });
+    const evs = await dev.fetchEvents({ since: new Date('2026-12-01T00:00:00Z') });
+    expect(evs.map((e) => e.externalEventId)).toEqual(['1', '2', '3']);
   });
 });

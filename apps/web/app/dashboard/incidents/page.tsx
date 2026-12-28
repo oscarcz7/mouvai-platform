@@ -39,13 +39,19 @@ export default function IncidentsPage() {
   const [description, setDescription] = useState('');
   const [urgency, setUrgency] = useState('MEDIUM');
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const canChangeStatus = me.role === 'SUPERADMIN' || me.role === 'ADMIN';
 
   const loadData = useCallback(async () => {
     if (!tenantId) return;
-    const rows = await apiFetch<TicketRow[]>('/incidents');
-    setTickets(rows);
+    try {
+      const rows = await apiFetch<TicketRow[]>('/incidents');
+      setTickets(rows);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudieron cargar las incidencias.');
+    }
   }, [apiFetch, tenantId]);
 
   useEffect(() => {
@@ -54,32 +60,51 @@ export default function IncidentsPage() {
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
-    const res = await apiFetch<{ possibleDuplicates: Array<{ id: string }> }>('/incidents', {
-      method: 'POST',
-      body: { category, location, description, urgency },
-    });
-    setLocation('');
-    setDescription('');
-    setDrawerOpen(false);
-    setNotice(
-      res.possibleDuplicates.length > 0
-        ? `Ticket creado (aviso: se detectaron ${res.possibleDuplicates.length} ticket(s) similar(es) en las últimas 48 h).`
-        : 'Ticket registrado correctamente.',
-    );
-    await loadData();
+    if (submitting) return; // anti doble clic
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{ possibleDuplicates: Array<{ id: string }> }>('/incidents', {
+        method: 'POST',
+        body: { category, location, description, urgency },
+      });
+      setLocation('');
+      setDescription('');
+      setDrawerOpen(false);
+      setNotice(
+        urgency === 'EMERGENCY'
+          ? 'Emergencia registrada: se alertó a administración.'
+          : res.possibleDuplicates.length > 0
+            ? `Ticket creado (aviso: se detectaron ${res.possibleDuplicates.length} ticket(s) similar(es) en las últimas 48 h).`
+            : 'Ticket registrado correctamente.',
+      );
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar la incidencia. Inténtalo de nuevo.');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleStatusChange(id: string, status: TicketRow['status']) {
-    await apiFetch(`/incidents/${id}/status`, { method: 'PATCH', body: { status } });
-    setNotice('Estado del ticket actualizado.');
-    await loadData();
+    try {
+      await apiFetch(`/incidents/${id}/status`, { method: 'PATCH', body: { status } });
+      setNotice('Estado del ticket actualizado.');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo actualizar el estado.');
+    }
   }
 
   async function handleDelete(id: string) {
     if (!window.confirm('¿Eliminar esta incidencia permanentemente?')) return;
-    await apiFetch(`/incidents/${id}`, { method: 'DELETE' });
-    setNotice('Incidencia eliminada.');
-    await loadData();
+    try {
+      await apiFetch(`/incidents/${id}`, { method: 'DELETE' });
+      setNotice('Incidencia eliminada.');
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo eliminar la incidencia.');
+    }
   }
 
   const openCount = tickets.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS').length;
@@ -101,6 +126,7 @@ export default function IncidentsPage() {
       />
 
       {notice && <HabitatToast type="ok" text={notice} onClose={() => setNotice(null)} />}
+      {errorMsg && <HabitatToast type="err" text={errorMsg} onClose={() => setErrorMsg(null)} />}
 
       <div className="h-kpi-strip">
         <article className="h-kpi-card">
@@ -235,8 +261,8 @@ export default function IncidentsPage() {
             <button type="button" className="h-btn-outline" onClick={() => setDrawerOpen(false)}>
               Cancelar
             </button>
-            <button type="submit" className="h-btn-dark">
-              Crear ticket
+            <button type="submit" className="h-btn-dark" disabled={submitting}>
+              {submitting ? 'Enviando…' : 'Crear ticket'}
             </button>
           </div>
         </form>

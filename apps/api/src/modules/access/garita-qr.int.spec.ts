@@ -184,7 +184,7 @@ describe('Garita QR verification & Visit Digital Passes (integration)', () => {
       { code: encodeVisitQrPayload(created.passToken), autoCheckIn: true },
       new Date(baseTime.getTime() + 10 * 60_000),
     );
-    expect(rescan.valid).toBe(true);
+    expect(rescan.valid).toBe(false); // V4: pase usado = advertencia, no verde
     expect(rescan.status).toBe('ALREADY_CHECKED_IN');
 
     // Second visitor needing parking when the single spot is full degrades gracefully

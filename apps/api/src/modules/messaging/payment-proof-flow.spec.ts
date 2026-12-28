@@ -13,33 +13,36 @@ const resident: Resident = {
   fullName: 'Residente Prueba',
 };
 
-const reservation = {
+type Res = { id: string; totalCents: number; charges?: unknown; amenities: Array<{ amenity: { name: string } }> };
+const reservation: Res = {
   id: 'r1',
   totalCents: 1000,
   amenities: [{ amenity: { name: 'Home Cine' } }],
 };
 
 function fakes(opts: {
-  reservation?: typeof reservation | null;
+  reservations?: Res[];
+  approved?: Array<{ reservationId: string; amountCents: number }>;
   existingProof?: { id: string; amountCents: number } | null;
-  extracted?: { bank: string; amountCents: number; transferDate: string; reference: string } | null;
+  extracted?: {
+    bank: string;
+    amountCents: number;
+    transferDate: string;
+    reference: string;
+    recipientAccount?: string;
+  } | null;
   downloadFails?: boolean;
   submitError?: Error;
-  fileFails?: boolean;
+  possibleDuplicate?: boolean;
 } = {}) {
   const submitted: Array<Record<string, unknown>> = [];
-  const files: Array<Record<string, unknown>> = [];
   const prisma = {
     withTenant: async (_ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
       fn({
-        reservation: { findFirst: async () => (opts.reservation === undefined ? reservation : opts.reservation) },
-        paymentProof: { findFirst: async () => opts.existingProof ?? null },
-        paymentProofFile: {
-          create: async ({ data }: { data: Record<string, unknown> }) => {
-            if (opts.fileFails) throw new Error('db caída');
-            files.push(data);
-            return data;
-          },
+        reservation: { findMany: async () => opts.reservations ?? [reservation] },
+        paymentProof: {
+          findFirst: async () => opts.existingProof ?? null,
+          findMany: async () => opts.approved ?? [],
         },
       }),
   };
@@ -47,7 +50,7 @@ function fakes(opts: {
     submitPaymentProof: async (_ctx: unknown, input: Record<string, unknown>) => {
       if (opts.submitError) throw opts.submitError;
       submitted.push(input);
-      return { proof: { id: 'proof-1' }, possibleDuplicate: false };
+      return { proof: { id: 'proof-1' }, possibleDuplicate: opts.possibleDuplicate ?? false, reviewFlags: [] };
     },
   };
   const deps: PaymentProofDeps = {
@@ -61,7 +64,7 @@ function fakes(opts: {
       },
     } as never,
   };
-  return { deps, submitted, files };
+  return { deps, submitted };
 }
 
 const input = { waMessageId: 'wamid.P1', mediaId: 'media-1', mediaMime: 'image/png' };
@@ -72,7 +75,8 @@ describe('handlePaymentProof', () => {
     const out = await handlePaymentProof(f.deps, resident, input);
     expect(out).toMatch(/Recibimos tu comprobante de USD 10\.00 para Home Cine/);
     expect(f.submitted[0]).toMatchObject({ unitId: 'u1', reservationId: 'r1', extractedBy: 'AI', amountCents: 1000, fileKey: 'wa:wamid.P1' });
-    expect(f.files[0]).toMatchObject({ paymentProofId: 'proof-1', mimeType: 'image/png' });
+    // F6: the image travels with the proof (stored in the same transaction by billing).
+    expect(f.submitted[0]!['file']).toMatchObject({ mimeType: 'image/png' });
   });
 
   it('tells the resident when the amount differs, but still sends it to review', async () => {
@@ -83,7 +87,7 @@ describe('handlePaymentProof', () => {
   });
 
   it('without a pending reservation it registers nothing', async () => {
-    const f = fakes({ reservation: null });
+    const f = fakes({ reservations: [] });
     const out = await handlePaymentProof(f.deps, resident, input);
     expect(out).toMatch(/No encontré una reserva pendiente de pago/);
     expect(f.submitted).toHaveLength(0);
@@ -116,11 +120,76 @@ describe('handlePaymentProof', () => {
     expect(out).toMatch(/No pude registrar el comprobante: La reserva no pertenece/);
   });
 
-  it('if the image cannot be stored the proof stands and the resident is told', async () => {
-    const f = fakes({ fileFails: true });
+  it('F6: an unexpected storage failure registers nothing and asks to retry', async () => {
+    const f = fakes({ submitError: new Error('db caída') });
     const out = await handlePaymentProof(f.deps, resident, input);
+    expect(f.submitted).toHaveLength(0);
+    expect(out).toMatch(/No pude guardar tu comprobante/);
+  });
+
+  it('F5: unreadable data (invalid date/amount) asks for another photo, not a failure', async () => {
+    const f = fakes({ submitError: new DomainError('INVALID_TRANSFER_DATE', 'La fecha de la transferencia no es válida.', 422) });
+    const out = await handlePaymentProof(f.deps, resident, input);
+    expect(out).toMatch(/Envíame otra foto más clara/);
+  });
+
+  it('F7: with several pending reservations it matches by outstanding amount (shared upfront calculation)', async () => {
+    const f = fakes({
+      reservations: [
+        { id: 'r1', totalCents: 9999, charges: [{ type: 'CLEANING', amountCents: 2000 }, { type: 'EXTRA_GUEST', amountCents: 5000 }], amenities: [{ amenity: { name: 'Home Cine' } }] },
+        { id: 'r2', totalCents: 3000, amenities: [{ amenity: { name: 'BBQ' } }] },
+      ],
+      extracted: { bank: 'Banco X', amountCents: 2000, transferDate: '2026-12-02', reference: 'REF9' },
+    });
+    const out = await handlePaymentProof(f.deps, resident, input);
+    expect(f.submitted[0]).toMatchObject({ reservationId: 'r1' });
+    expect(out).not.toMatch(/no coincide/);
+  });
+
+  it('F7: a partially paid IN_REVIEW reservation is a candidate for the balance only', async () => {
+    const f = fakes({
+      reservations: [{ id: 'r1', totalCents: 1000, amenities: [{ amenity: { name: 'Home Cine' } }] }],
+      approved: [{ reservationId: 'r1', amountCents: 400 }],
+      extracted: { bank: 'Banco X', amountCents: 600, transferDate: '2026-12-02', reference: 'REF3' },
+    });
+    const out = await handlePaymentProof(f.deps, resident, input);
+    expect(f.submitted[0]).toMatchObject({ reservationId: 'r1', amountCents: 600 });
+    expect(out).not.toMatch(/no coincide/);
+  });
+
+  it('F7: a fully paid reservation is not a candidate', async () => {
+    const f = fakes({ approved: [{ reservationId: 'r1', amountCents: 1000 }] });
+    const out = await handlePaymentProof(f.deps, resident, input);
+    expect(out).toMatch(/No encontré una reserva pendiente de pago/);
+  });
+
+  it('F7: ambiguous proof asks which reservation and registers nothing; the caption resolves it', async () => {
+    const two = [
+      { id: 'r1', totalCents: 1000, amenities: [{ amenity: { name: 'Home Cine' } }] },
+      { id: 'r2', totalCents: 1000, amenities: [{ amenity: { name: 'BBQ' } }] },
+    ];
+    const ask = fakes({ reservations: two });
+    const out = await handlePaymentProof(ask.deps, resident, input);
+    expect(out).toMatch(/varias reservas pendientes/);
+    expect(out).toMatch(/Home Cine/);
+    expect(ask.submitted).toHaveLength(0);
+
+    const ok = fakes({ reservations: two });
+    await handlePaymentProof(ok.deps, resident, { ...input, caption: 'es del bbq' });
+    expect(ok.submitted[0]).toMatchObject({ reservationId: 'r2' });
+  });
+
+  it('F3: tells the resident when the proof looks like an already registered one', async () => {
+    const f = fakes({ possibleDuplicate: true });
+    const out = await handlePaymentProof(f.deps, resident, input);
+    expect(out).toMatch(/Se parece a un comprobante ya registrado/);
     expect(f.submitted).toHaveLength(1);
-    expect(out).toMatch(/no pude guardar la imagen/);
+  });
+
+  it('F4: passes the beneficiary read from the image to billing', async () => {
+    const f = fakes({ extracted: { bank: 'Banco X', amountCents: 1000, transferDate: '2026-12-02', reference: 'REF1', recipientAccount: '****3456' } });
+    await handlePaymentProof(f.deps, resident, input);
+    expect(f.submitted[0]).toMatchObject({ recipientAccount: '****3456' });
   });
 });
 
@@ -138,5 +207,16 @@ describe('parseExtraction', () => {
 
   it('rejects text without JSON', () => {
     expect(parseExtraction('No pude leer la imagen')).toBeNull();
+  });
+
+  it('F5: rejects a calendar-impossible date', () => {
+    expect(parseExtraction('{"bank":"X","amount":5,"transferDate":"2026-02-31","reference":"AB1"}')).toBeNull();
+  });
+
+  it('F4: keeps the beneficiary account and name when present', () => {
+    const out = parseExtraction(
+      '{"bank":"X","amount":5,"transferDate":"2026-12-02","reference":"AB1","recipientAccount":"****3456","recipientName":"Edificio Noah"}',
+    );
+    expect(out).toMatchObject({ recipientAccount: '****3456', recipientName: 'Edificio Noah' });
   });
 });

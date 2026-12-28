@@ -25,6 +25,8 @@ export interface DashboardContextValue {
     path: string,
     options?: { method?: string; body?: unknown; headers?: Record<string, string> },
   ) => Promise<T>;
+  /** Authenticated GET returning raw bytes (e.g. payment proof image/PDF). */
+  apiFetchBlob: (path: string) => Promise<Blob>;
   logout: () => Promise<void>;
 }
 
@@ -152,6 +154,24 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     [token, tenantId],
   );
 
+  const apiFetchBlob = useCallback(
+    async (path: string): Promise<Blob> => {
+      const activeToken = getStoredAccessToken() ?? token;
+      if (!activeToken) throw new Error('Sesión no iniciada');
+      const res = await fetchWithSession(path, {
+        method: 'GET',
+        token: activeToken,
+        tenantId: tenantId || undefined,
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw new Error(String(data['message'] ?? 'No se pudo descargar el archivo.'));
+      }
+      return res.blob();
+    },
+    [token, tenantId],
+  );
+
   const logout = useCallback(async () => {
     await authApi.logout().catch(() => undefined);
     setStoredAccessToken(null);
@@ -173,7 +193,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <DashboardContext.Provider value={{ token, me, tenantId, tenantTimezone, setTenantId, refreshMe, apiFetch, logout }}>
+    <DashboardContext.Provider value={{ token, me, tenantId, tenantTimezone, setTenantId, refreshMe, apiFetch, apiFetchBlob, logout }}>
       {children}
     </DashboardContext.Provider>
   );

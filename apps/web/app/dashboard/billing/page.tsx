@@ -44,7 +44,24 @@ interface PaymentProofRow {
   rejectionReason?: string | null;
   hasFile?: boolean;
   fileMimeType?: string | null;
+  /** WS2: review aids computed by the API. */
+  submittedByMe?: boolean;
+  isPossibleDuplicate?: boolean;
+  reviewFlags?: string[];
+  paymentAnomaly?: string | null;
+  overSla?: boolean;
+  waitingMinutes?: number;
 }
+
+const FLAG_LABELS: Record<string, string> = {
+  POSSIBLE_DUPLICATE: 'Posible duplicado',
+  RECIPIENT_MISMATCH: 'Destinatario no coincide con las cuentas del edificio',
+  RECIPIENT_UNVERIFIED: 'No se pudo leer el destinatario',
+};
+const ANOMALY_LABELS: Record<string, string> = {
+  RESERVATION_EXPIRED: 'Pago aprobado sobre una reserva EXPIRADA: el dinero quedó registrado como saldo a favor; contáctalo con el residente.',
+  RESERVATION_CANCELLED: 'Pago aprobado sobre una reserva CANCELADA: el dinero quedó registrado como saldo a favor; revisa la devolución.',
+};
 
 interface UnitOption {
   id: string;
@@ -100,7 +117,7 @@ const DEPOSIT_TYPE_LABELS: Record<'DEPOSIT' | 'DEDUCTION' | 'REFUND', string> = 
 type BillingTab = 'proofs' | 'statements' | 'deposits';
 
 export default function BillingPage() {
-  const { me, tenantId, tenantTimezone, apiFetch } = useDashboard();
+  const { me, tenantId, tenantTimezone, apiFetch, apiFetchBlob } = useDashboard();
   const [tab, setTab] = useState<BillingTab>('proofs');
   const [proofs, setProofs] = useState<PaymentProofRow[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
@@ -122,6 +139,8 @@ export default function BillingPage() {
   const [depositDrawerOpen, setDepositDrawerOpen] = useState(false);
   const [feesDialogOpen, setFeesDialogOpen] = useState(false);
   const [feesMonth, setFeesMonth] = useState('');
+  const [voidMonth, setVoidMonth] = useState('');
+  const [voidReason, setVoidReason] = useState('');
 
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +158,9 @@ export default function BillingPage() {
   const [uploadFileMime, setUploadFileMime] = useState('');
 
   // Manual ledger form
-  const [ledType, setLedType] = useState<'PAYMENT' | 'DAMAGE' | 'ADJUSTMENT' | 'EXTRA_GUEST' | 'CLEANING'>('PAYMENT');
+  const [ledType, setLedType] = useState<'PAYMENT' | 'DAMAGE' | 'ADJUSTMENT' | 'EXTRA_GUEST' | 'CLEANING'>(
+    me.role === 'SUPERADMIN' || me.role === 'ACCOUNTANT' ? 'PAYMENT' : 'DAMAGE',
+  );
   const [ledAmountUsd, setLedAmountUsd] = useState('');
   const [ledAdjSign, setLedAdjSign] = useState<'CHARGE' | 'CREDIT'>('CREDIT');
   const [ledDesc, setLedDesc] = useState('');
@@ -202,9 +223,12 @@ export default function BillingPage() {
     setProofFile(null);
     if (!selected?.id || !selected.hasFile) return;
     setLoadingFile(true);
-    apiFetch<{ mimeType: string; dataUrl: string } | null>(`/billing/payment-proofs/${selected.id}/file`)
-      .then((res) => {
-        if (active) setProofFile(res);
+    let objectUrl: string | null = null;
+    // F6: the API serves raw bytes; the browser gets an object URL, not a base64 JSON payload.
+    apiFetchBlob(`/billing/payment-proofs/${selected.id}/file`)
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        if (active) setProofFile({ mimeType: blob.type || selected.fileMimeType || 'application/octet-stream', dataUrl: objectUrl });
       })
       .catch(() => {
         if (active) setProofFile(null);
@@ -214,8 +238,10 @@ export default function BillingPage() {
       });
     return () => {
       active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [selected?.id, selected?.hasFile, apiFetch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, selected?.hasFile, apiFetchBlob]);
 
   async function runAction(key: string, action: () => Promise<void>) {
     setBusy(key);
@@ -278,13 +304,39 @@ export default function BillingPage() {
     });
   }
 
-  async function handleApprove(proofId: string) {
-    await runAction('review', async () => {
-      const res = await apiFetch<{ receipt: { receiptCode: string } }>(
-        `/billing/payment-proofs/${proofId}/approve`,
-        { method: 'POST' },
+  async function handleApprove(proof: PaymentProofRow) {
+    const body: { confirmDuplicate?: boolean; overrideReason?: string } = {};
+    // F3: a possible duplicate needs an explicit confirmation.
+    if (proof.isPossibleDuplicate) {
+      const confirmed = window.confirm(
+        'Este comprobante parece duplicado de otro ya registrado (misma referencia, monto y fecha). ¿Confirmas que es un pago distinto y quieres aprobarlo?',
       );
-      setToast(`Pago aprobado. Comprobante emitido: ${res.receipt.receiptCode}`);
+      if (!confirmed) return;
+      body.confirmDuplicate = true;
+    }
+    // F2: only a SuperAdmin can approve their own proof, with an audited reason.
+    if (proof.submittedByMe) {
+      if (me.role !== 'SUPERADMIN') {
+        setError('No puedes aprobar un comprobante que tú registraste. Pide a otra persona que lo revise.');
+        return;
+      }
+      const reason = window.prompt('Registraste este comprobante. Indica el motivo para aprobarlo tú mismo (mínimo 10 caracteres):');
+      if (!reason || reason.trim().length < 10) {
+        setError('Se necesita un motivo de al menos 10 caracteres para aprobar tu propio comprobante.');
+        return;
+      }
+      body.overrideReason = reason.trim();
+    }
+    await runAction('review', async () => {
+      const res = await apiFetch<{ receipt: { receiptCode: string }; anomaly?: string | null }>(
+        `/billing/payment-proofs/${proof.id}/approve`,
+        { method: 'POST', body },
+      );
+      setToast(
+        res.anomaly
+          ? `Pago registrado (${res.receipt.receiptCode}) pero la reserva ya no estaba vigente: revisa el caso.`
+          : `Pago aprobado. Comprobante emitido: ${res.receipt.receiptCode}`,
+      );
       await loadData();
       if (statementUnitId) void loadStatement(statementUnitId);
     });
@@ -362,7 +414,7 @@ export default function BillingPage() {
   }
 
   const buildingMonth = currentMonthInZone(tenantTimezone);
-  const monthOptions = [-2, -1, 1].map((delta) => {
+  const monthOptions = [-1, 1].map((delta) => {
     const [y, m] = buildingMonth.split('-').map(Number);
     const idx = (y ?? 0) * 12 + ((m ?? 1) - 1) + delta;
     return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, '0')}`;
@@ -380,6 +432,22 @@ export default function BillingPage() {
       setToast(
         `Alícuotas ${formatMonthKey(res.billingMonth, 'long')}: ${res.created} cargos generados (vencen el ${formatDateInZone(res.dueDate, tenantTimezone)}).`,
       );
+      if (statementUnitId) void loadStatement(statementUnitId);
+    });
+  }
+
+  async function handleVoidFees(e: FormEvent) {
+    e.preventDefault();
+    const month = voidMonth || buildingMonth;
+    if (!window.confirm(`Se emitirá una nota de crédito por todas las alícuotas de ${formatMonthKey(month, 'long')}. ¿Continuar?`)) return;
+    await runAction('void-fees', async () => {
+      const res = await apiFetch<{ voided: number }>('/billing/monthly-fees/void', {
+        method: 'POST',
+        body: { billingMonth: month, reason: voidReason.trim() },
+      });
+      setVoidReason('');
+      setFeesDialogOpen(false);
+      setToast(`Corrida de ${formatMonthKey(month, 'long')} anulada: ${res.voided} notas de crédito emitidas.`);
       if (statementUnitId) void loadStatement(statementUnitId);
     });
   }
@@ -551,6 +619,21 @@ export default function BillingPage() {
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <span>{p.bank}</span>
+                            {(p.isPossibleDuplicate || (p.reviewFlags ?? []).some((f) => f.startsWith('RECIPIENT_'))) && p.status === 'PENDING' && (
+                              <span title="Requiere revisión: duplicado o destinatario dudoso" style={{ color: '#b7544d' }}>
+                                <Shield size={13} />
+                              </span>
+                            )}
+                            {p.overSla && (
+                              <span title={`Esperando revisión hace ${Math.floor((p.waitingMinutes ?? 0) / 60)} h`} style={{ color: '#b7544d', fontSize: '11px', fontWeight: 700 }}>
+                                SLA
+                              </span>
+                            )}
+                            {p.paymentAnomaly && (
+                              <span title="Pago sobre reserva no vigente" style={{ color: '#b7544d', fontSize: '11px', fontWeight: 700 }}>
+                                !
+                              </span>
+                            )}
                             {p.hasFile && (
                               <span title="Tiene archivo adjunto" style={{ color: 'var(--primary)' }}>
                                 <FileImage size={13} />
@@ -605,6 +688,21 @@ export default function BillingPage() {
                       <dt style={{ color: 'var(--muted-foreground)' }}>Fecha transferencia</dt>
                       <dd style={{ margin: 0 }}>{formatDateInZone(selected.transferDate, tenantTimezone)}</dd>
                     </div>
+                    {selected.status === 'PENDING' && (selected.reviewFlags ?? []).length > 0 && (
+                      <div style={{ padding: '10px 12px', borderRadius: '10px', background: '#fdf3e1', color: '#8a5a12', fontSize: '12.5px' }}>
+                        <strong>Revisar antes de aprobar:</strong>
+                        <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
+                          {(selected.reviewFlags ?? []).map((f) => (
+                            <li key={f}>{FLAG_LABELS[f] ?? f}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {selected.paymentAnomaly && (
+                      <div style={{ padding: '10px 12px', borderRadius: '10px', background: '#fae9e6', color: '#b7544d', fontSize: '12.5px' }}>
+                        {ANOMALY_LABELS[selected.paymentAnomaly] ?? selected.paymentAnomaly}
+                      </div>
+                    )}
                     {selected.rejectionReason && (
                       <div style={{ padding: '10px 12px', borderRadius: '10px', background: '#fae9e6', color: '#b7544d', fontSize: '12.5px' }}>
                         <strong>Motivo rechazo:</strong> {selected.rejectionReason}
@@ -658,7 +756,7 @@ export default function BillingPage() {
                         className="h-btn-success"
                         style={{ flex: 1 }}
                         disabled={busy !== null}
-                        onClick={() => void handleApprove(selected.id)}
+                        onClick={() => void handleApprove(selected)}
                       >
                         <Check size={15} /> Aprobar pago
                       </button>
@@ -970,11 +1068,11 @@ export default function BillingPage() {
               value={ledType}
               onChange={(e) => setLedType(e.target.value as typeof ledType)}
             >
-              <option value="PAYMENT">Pago recibido (abono a la cuenta)</option>
+              {isAccountant && <option value="PAYMENT">Pago recibido (abono a la cuenta)</option>}
               <option value="DAMAGE">Cargo por daño / reparación</option>
               <option value="EXTRA_GUEST">Cargo por invitado extra</option>
               <option value="CLEANING">Cargo de limpieza</option>
-              <option value="ADJUSTMENT">Ajuste contable</option>
+              {isAccountant && <option value="ADJUSTMENT">Ajuste contable (requiere motivo de 10+ caracteres)</option>}
             </select>
           </label>
           {ledType === 'ADJUSTMENT' && (
@@ -1075,6 +1173,30 @@ export default function BillingPage() {
             </button>
           </div>
         </form>
+        {isAccountant && (
+          <form onSubmit={handleVoidFees} style={{ display: 'grid', gap: '10px', marginTop: '22px', paddingTop: '16px', borderTop: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '13.5px' }}>Anular una corrida (nota de crédito)</strong>
+            <select className="h-input" value={voidMonth} onChange={(e) => setVoidMonth(e.target.value)}>
+              <option value="">Mes actual ({formatMonthKey(buildingMonth, 'long')})</option>
+              {[buildingMonth, ...monthOptions].filter((m) => m !== buildingMonth).map((m) => (
+                <option key={m} value={m}>
+                  {formatMonthKey(m, 'long')}
+                </option>
+              ))}
+            </select>
+            <input
+              className="h-input"
+              required
+              minLength={10}
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="Motivo de la anulación (mínimo 10 caracteres)"
+            />
+            <button type="submit" className="h-btn-danger" disabled={busy === 'void-fees'}>
+              {busy === 'void-fees' ? 'Anulando…' : 'Anular alícuotas del mes'}
+            </button>
+          </form>
+        )}
       </HabitatDrawer>
     </section>
   );

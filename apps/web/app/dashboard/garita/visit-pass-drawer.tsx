@@ -20,7 +20,7 @@ export interface VisitPassData {
   validUntil: string;
   checkInAt: string | null;
   checkOutAt: string | null;
-  status: 'PENDING' | 'CHECKED_IN' | 'CHECKED_OUT' | 'EXPIRED';
+  status: 'PENDING' | 'TOO_EARLY' | 'CHECKED_IN' | 'CHECKED_OUT' | 'EXPIRED' | 'CANCELLED';
   qrDataUrl: string;
   passToken: string;
   passUrl: string;
@@ -33,6 +33,8 @@ const VISIT_STATUS_LABELS: Record<VisitPassData['status'], { label: string; bg: 
   CHECKED_IN: { label: 'Dentro del edificio', bg: '#e0f2fe', color: '#0369a1' },
   CHECKED_OUT: { label: 'Salida registrada', bg: '#f1f5f9', color: '#475569' },
   EXPIRED: { label: 'Expirado', bg: '#fee2e2', color: '#991b1b' },
+  TOO_EARLY: { label: 'Aún no vigente', bg: '#fef3c7', color: '#92400e' },
+  CANCELLED: { label: 'Cancelado', bg: '#fee2e2', color: '#991b1b' },
 };
 
 interface VisitPassDrawerProps {

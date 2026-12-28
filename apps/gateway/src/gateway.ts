@@ -5,6 +5,7 @@ import {
   type ReaderProtocol,
 } from './config.js';
 import type { AccessControlDevice } from './device.interface.js';
+import { MemoryEventStore, type EventStore, type EventState, type QueuedEvent } from './event-store.js';
 import { FakeDevice } from './fake-device.js';
 import { describeError, HikvisionIsapiDevice } from './hikvision-isapi.device.js';
 
@@ -59,6 +60,12 @@ export const PURGE_NOT_IMPLEMENTED =
   'PURGE not implemented on this gateway (device interface cannot list/delete by prefix safely yet)';
 
 const MAX_ERROR_LENGTH = 1000;
+const EVENT_BATCH = 100;
+const MAX_QUEUE = 5000;
+const BACKOFF_BASE_MS = 2000;
+const BACKOFF_MAX_MS = 300_000;
+/** Solapamiento del cursor: se relee desde el último evento (inclusive); la API deduplica. */
+const CURSOR_FIRST_LOOKBACK_MS = 60_000;
 
 export class ApiError extends Error {
   constructor(
@@ -123,7 +130,7 @@ export const defaultDeviceFactory: DeviceFactory = (reader, config) =>
         timeoutMs: config.httpTimeoutMs,
         ...(reader.entry?.tls ? { tls: reader.entry.tls } : {}),
       })
-    : new FakeDevice(reader.code, config.employeePrefix);
+    : new FakeDevice(reader.code, config.employeePrefix, config.fakeScanFile);
 
 function truncate(msg: string): string {
   return msg.length > MAX_ERROR_LENGTH ? `${msg.slice(0, MAX_ERROR_LENGTH - 3)}...` : msg;
@@ -155,6 +162,12 @@ export class Gateway {
   private readonly deviceCache = new Map<string, AccessControlDevice>();
   /** Readers seen in commands (by reader id) or declared with a code in the readers file. */
   private readonly knownReaders = new Map<string, ResolvedReader>();
+  private readonly store: EventStore;
+  private eventState: EventState;
+  private eventsRunning = false;
+  private flushFailures = 0;
+  private nextFlushAt = 0;
+  private eventsTimer: NodeJS.Timeout | undefined;
   private polling = false;
   private heartbeating = false;
   private stopping = false;
@@ -169,7 +182,11 @@ export class Gateway {
       info: (m) => console.log(m),
       error: (m) => console.error(m),
     },
+    store: EventStore = new MemoryEventStore(),
+    private readonly clock: () => number = () => Date.now(),
   ) {
+    this.store = store;
+    this.eventState = store.load();
     for (const entry of config.allowlist) {
       if (!entry.code) continue;
       const protocol = entry.protocol ?? 'http';
@@ -185,7 +202,7 @@ export class Gateway {
   }
 
   get isBusy(): boolean {
-    return this.polling || this.heartbeating;
+    return this.polling || this.heartbeating || this.eventsRunning;
   }
 
   private getDevice(reader: ResolvedReader): AccessControlDevice {
@@ -351,6 +368,122 @@ export class Gateway {
     }
   }
 
+  /** Eventos pendientes de enviar (cola local). */
+  get queuedEvents(): number {
+    return this.eventState.queue.length;
+  }
+
+  private persist(): void {
+    try {
+      this.store.save(this.eventState);
+    } catch (err) {
+      this.log.error(`[Gateway] No se pudo guardar el estado de eventos: ${describeError(err)}`);
+    }
+  }
+
+  /** Lee eventos nuevos de cada lector conocido y los agrega a la cola; avanza el cursor. */
+  async collectEvents(): Promise<number> {
+    let added = 0;
+    const readers = [...this.knownReaders.values()];
+    const seen = new Set(readers.filter((r) => r.readerId).map((r) => `${r.ip}:${r.port}`));
+    const targets = readers.filter((r) => r.readerId || !seen.has(`${r.ip}:${r.port}`));
+    for (const r of targets) {
+      if (this.stopping) break;
+      const device = this.getDevice(r);
+      if (!device.fetchEvents) continue;
+      const cursorKey = r.code || r.readerId || `${r.ip}:${r.port}`;
+      const cursor = this.eventState.cursors[cursorKey];
+      const since = cursor
+        ? new Date(cursor)
+        : new Date(this.clock() - CURSOR_FIRST_LOOKBACK_MS);
+      try {
+        const events = await device.fetchEvents({ since, limit: EVENT_BATCH });
+        let last = cursor;
+        for (const ev of events) {
+          if (this.eventState.queue.length >= MAX_QUEUE) {
+            this.eventState.queue.shift();
+            this.log.error('[Gateway] Cola de eventos llena: se descarta el más antiguo.');
+          }
+          const q: QueuedEvent = {
+            ...(r.readerId ? { readerId: r.readerId } : { readerCode: r.code }),
+            result: ev.result,
+            occurredAt: ev.occurredAt.toISOString(),
+            externalEventId: ev.externalEventId,
+            ...(ev.employeeNo ? { employeeNo: ev.employeeNo } : {}),
+            ...(ev.credentialCode ? { credentialCode: ev.credentialCode } : {}),
+            ...(ev.raw ? { rawPayload: ev.raw } : {}),
+          };
+          // Evita reencolar el mismo evento releído por el solapamiento del cursor.
+          const key = `${q.readerId ?? q.readerCode}|${q.externalEventId}`;
+          if (
+            this.eventState.recent?.includes(key) ||
+            this.eventState.queue.some(
+              (x) =>
+                x.externalEventId === q.externalEventId &&
+                (x.readerId ?? x.readerCode) === (q.readerId ?? q.readerCode),
+            )
+          )
+            continue;
+          this.eventState.queue.push(q);
+          added++;
+          if (!last || q.occurredAt > last) last = q.occurredAt;
+        }
+        if (last && last !== cursor) this.eventState.cursors[cursorKey] = last;
+      } catch (err) {
+        this.log.error(`[Gateway] Lectura de eventos falló reader=${r.code}: ${describeError(err)}`);
+      }
+    }
+    if (added > 0 || Object.keys(this.eventState.cursors).length > 0) this.persist();
+    return added;
+  }
+
+  /** Envía la cola a la API con backoff exponencial ante fallas; 4xx permanente descarta el lote. */
+  async flushEvents(): Promise<void> {
+    while (this.eventState.queue.length > 0 && !this.stopping) {
+      if (this.clock() < this.nextFlushAt) return;
+      const batch = this.eventState.queue.slice(0, EVENT_BATCH);
+      try {
+        await this.api.request('/access/gateway/events', { method: 'POST', body: { events: batch } });
+        this.eventState.queue.splice(0, batch.length);
+        const recent = this.eventState.recent ?? [];
+        for (const e of batch) recent.push(`${e.readerId ?? e.readerCode}|${e.externalEventId}`);
+        this.eventState.recent = recent.slice(-1000);
+        this.flushFailures = 0;
+        this.nextFlushAt = 0;
+        this.persist();
+      } catch (err) {
+        const status = err instanceof ApiError ? err.status : undefined;
+        const permanent = status !== undefined && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+        if (permanent) {
+          this.eventState.queue.splice(0, batch.length);
+          this.persist();
+          this.log.error(`[Gateway] Lote de ${batch.length} eventos rechazado por la API (${status}); descartado.`);
+          continue;
+        }
+        this.flushFailures++;
+        const delay = Math.min(BACKOFF_BASE_MS * 2 ** (this.flushFailures - 1), BACKOFF_MAX_MS);
+        this.nextFlushAt = this.clock() + delay;
+        this.log.error(
+          `[Gateway] Envío de eventos falló (${describeError(err)}); ${this.eventState.queue.length} en cola, reintento en ${Math.round(delay / 1000)}s.`,
+        );
+        return;
+      }
+    }
+  }
+
+  async eventsOnce(): Promise<void> {
+    if (this.eventsRunning || this.stopping) return;
+    this.eventsRunning = true;
+    try {
+      await this.collectEvents();
+      await this.flushEvents();
+    } catch (err) {
+      this.log.error(`[Gateway] Error en ciclo de eventos: ${describeError(err)}`);
+    } finally {
+      this.eventsRunning = false;
+    }
+  }
+
   async pollOnce(): Promise<void> {
     if (this.polling || this.stopping) return;
     this.polling = true;
@@ -368,11 +501,16 @@ export class Gateway {
     void this.sendHeartbeat();
     this.pollTimer = setInterval(() => void this.pollOnce(), this.config.pollMs);
     this.heartbeatTimer = setInterval(() => void this.sendHeartbeat(), this.config.heartbeatMs);
+    if (this.config.eventsEnabled) {
+      void this.eventsOnce();
+      this.eventsTimer = setInterval(() => void this.eventsOnce(), this.config.eventsPollMs ?? 5000);
+    }
   }
 
   stop(): void {
     this.stopping = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.eventsTimer) clearInterval(this.eventsTimer);
   }
 }

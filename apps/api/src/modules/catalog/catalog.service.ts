@@ -40,6 +40,21 @@ export interface UpsertSettingsInput {
   defaultReservationPolicy?: AmenityReservationPolicy | Prisma.JsonValue | null;
   botInstructions?: string | null;
   cancellationPolicy?: Record<string, unknown> | null;
+  autoGenerateMonthlyFees?: boolean;
+  manualAdjustmentMaxCents?: number;
+  paymentReviewSlaMinutes?: number;
+  /** null = IN_REVIEW holds never expire. */
+  paymentReviewExpiryMinutes?: number | null;
+  /** WS4/V3: minutes before `expectedAt` from which a visit pass is accepted. */
+  visitEarlyEntryMinutes?: number;
+  /** WS4/V9: days before closed visits are anonymised (0 = never). */
+  visitRetentionDays?: number;
+  /** WS5/W6: minutes the WhatsApp bot stays paused after a human handoff. */
+  waHandoffMinutes?: number;
+  /** WS5/W4: max inbound WhatsApp messages per minute per resident. */
+  waRateLimitPerMinute?: number;
+  /** WS5/W4: daily LLM token cap per resident. */
+  waDailyTokenCap?: number;
 }
 
 export interface UpsertAmenityInput {
@@ -139,6 +154,25 @@ export class CatalogService {
         ...(input.botInstructions !== undefined
           ? { botInstructions: input.botInstructions?.trim() || null }
           : {}),
+        ...(input.autoGenerateMonthlyFees !== undefined
+          ? { autoGenerateMonthlyFees: input.autoGenerateMonthlyFees }
+          : {}),
+        ...(input.manualAdjustmentMaxCents !== undefined
+          ? { manualAdjustmentMaxCents: input.manualAdjustmentMaxCents }
+          : {}),
+        ...(input.paymentReviewSlaMinutes !== undefined
+          ? { paymentReviewSlaMinutes: input.paymentReviewSlaMinutes }
+          : {}),
+        ...(input.paymentReviewExpiryMinutes !== undefined
+          ? { paymentReviewExpiryMinutes: input.paymentReviewExpiryMinutes }
+          : {}),
+        ...(input.visitEarlyEntryMinutes !== undefined
+          ? { visitEarlyEntryMinutes: input.visitEarlyEntryMinutes }
+          : {}),
+        ...(input.waHandoffMinutes !== undefined ? { waHandoffMinutes: input.waHandoffMinutes } : {}),
+        ...(input.waRateLimitPerMinute !== undefined ? { waRateLimitPerMinute: input.waRateLimitPerMinute } : {}),
+        ...(input.waDailyTokenCap !== undefined ? { waDailyTokenCap: input.waDailyTokenCap } : {}),
+        ...(input.visitRetentionDays !== undefined ? { visitRetentionDays: input.visitRetentionDays } : {}),
         // null (explicit clear) and undefined both store JSON null; Prisma rejects a raw null here.
         cancellationPolicy:
           input.cancellationPolicy !== undefined && input.cancellationPolicy !== null
@@ -521,13 +555,17 @@ export class CatalogService {
       overtimeFeeCentsPerHour: number;
       rounding?: string;
       alertMarginMinutes?: number;
+      maxBilledHours?: number;
+      staleExitHours?: number;
     },
   ) {
     if (
       input.spots < 0 ||
       input.freeMinutes < 0 ||
       input.overtimeFeeCentsPerHour < 0 ||
-      (input.alertMarginMinutes !== undefined && input.alertMarginMinutes < 0)
+      (input.alertMarginMinutes !== undefined && input.alertMarginMinutes < 0) ||
+      (input.maxBilledHours !== undefined && input.maxBilledHours < 1) ||
+      (input.staleExitHours !== undefined && input.staleExitHours < 1)
     ) {
       throw new DomainError('INVALID_PARKING_CONFIG', 'Configuración de parqueaderos inválida.', 422);
     }
@@ -540,6 +578,8 @@ export class CatalogService {
         overtimeFeeCentsPerHour: input.overtimeFeeCentsPerHour,
         rounding: input.rounding ?? 'CEIL_HOUR',
         ...(input.alertMarginMinutes !== undefined ? { alertMarginMinutes: input.alertMarginMinutes } : {}),
+        ...(input.maxBilledHours !== undefined ? { maxBilledHours: input.maxBilledHours } : {}),
+        ...(input.staleExitHours !== undefined ? { staleExitHours: input.staleExitHours } : {}),
       };
       const saved = before
         ? await tx.parkingConfig.update({ where: { id: before.id }, data })

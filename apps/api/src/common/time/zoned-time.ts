@@ -104,3 +104,9 @@ export function isValidTimeZone(timeZone: string): boolean {
     return false;
   }
 }
+
+/** `YYYY-MM-DD` of `date` in `timeZone`. */
+export function dayKeyInZone(date: Date, timeZone: string): string {
+  const p = wallParts(date, timeZone);
+  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+}

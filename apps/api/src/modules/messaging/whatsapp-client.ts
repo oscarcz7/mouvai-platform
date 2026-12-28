@@ -38,6 +38,54 @@ export interface WhatsAppInteractiveListMessage {
   }>;
 }
 
+/** WS5/W3: approved template message (the only kind Meta accepts outside the 24h window). */
+export interface WhatsAppTemplateMessage {
+  phoneNumberId: string;
+  to: string;
+  /** Template name approved in Meta Business Manager. */
+  name: string;
+  languageCode: string;
+  /** Positional body parameters ({{1}}, {{2}}, ...). */
+  bodyParams: string[];
+}
+
+/** WS5/W5: inbound media accepted for payment proofs (checked before downloading). */
+export const ALLOWED_MEDIA_MIME_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/webp'];
+export const DEFAULT_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+
+export function mediaMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env['WA_MEDIA_MAX_BYTES']);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_MEDIA_MAX_BYTES;
+}
+
+export type MediaRejectionCode = 'MEDIA_TYPE_NOT_ALLOWED' | 'MEDIA_TOO_LARGE';
+
+/** The file is not acceptable; nothing (or only metadata) was downloaded. */
+export class WhatsAppMediaRejectedError extends Error {
+  constructor(
+    readonly code: MediaRejectionCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'WhatsAppMediaRejectedError';
+  }
+}
+
+/** Pure check shared by the client and the flow (mime lowercased, parameters stripped). */
+export function checkMediaAcceptable(
+  mime: string | null | undefined,
+  size: number | null | undefined,
+  maxBytes: number = mediaMaxBytes(),
+): void {
+  const base = (mime ?? '').split(';')[0]!.trim().toLowerCase();
+  if (!ALLOWED_MEDIA_MIME_TYPES.includes(base)) {
+    throw new WhatsAppMediaRejectedError('MEDIA_TYPE_NOT_ALLOWED', 'Tipo de archivo no permitido.');
+  }
+  if (typeof size === 'number' && size > maxBytes) {
+    throw new WhatsAppMediaRejectedError('MEDIA_TOO_LARGE', 'El archivo supera el tamaño máximo permitido.');
+  }
+}
+
 export interface WhatsAppSender {
   /** Returns Meta's message id (wamid) for the outbound message. */
   sendText(message: WhatsAppTextMessage): Promise<string>;
@@ -46,6 +94,8 @@ export interface WhatsAppSender {
   sendImage(message: WhatsAppImageMessage): Promise<string>;
   /** Downloads an inbound media file (image) by its Meta id. */
   downloadMedia(mediaId: string): Promise<{ data: Buffer; mimeType: string }>;
+  /** Sends an approved template (works outside the 24h customer-service window). */
+  sendTemplate?(message: WhatsAppTemplateMessage): Promise<string>;
   /** Sends a free-form interactive reply-buttons message inside the 24h customer service window. */
   sendInteractiveButtons?(message: WhatsAppInteractiveButtonsMessage): Promise<string>;
   /** Sends a free-form interactive list message inside the 24h customer service window. */
@@ -88,6 +138,25 @@ export class WhatsAppClient implements WhatsAppSender {
       to,
       type: 'text',
       text: { body, preview_url: false },
+    });
+  }
+
+  async sendTemplate({ phoneNumberId, to, name, languageCode, bodyParams }: WhatsAppTemplateMessage): Promise<string> {
+    return this.postMessage(phoneNumberId, {
+      messaging_product: 'whatsapp',
+      to,
+      type: 'template',
+      template: {
+        name,
+        language: { code: languageCode },
+        ...(bodyParams.length > 0
+          ? {
+              components: [
+                { type: 'body', parameters: bodyParams.map((text) => ({ type: 'text', text: text.slice(0, 1024) })) },
+              ],
+            }
+          : {}),
+      },
     });
   }
 
@@ -165,16 +234,28 @@ export class WhatsAppClient implements WhatsAppSender {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     });
-    const info = (await meta.json().catch(() => ({}))) as { url?: string; mime_type?: string; error?: { message?: string } };
+    const info = (await meta.json().catch(() => ({}))) as {
+      url?: string;
+      mime_type?: string;
+      file_size?: number;
+      error?: { message?: string };
+    };
     if (!meta.ok || !info.url) {
       throw new WhatsAppApiError(meta.status, undefined, info.error?.message ?? `HTTP ${meta.status}`);
     }
+    // W5: type and size are checked on Meta's metadata, before any bytes are downloaded.
+    const maxBytes = mediaMaxBytes();
+    checkMediaAcceptable(info.mime_type, info.file_size, maxBytes);
     const file = await this.fetchImpl(info.url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!file.ok) throw new WhatsAppApiError(file.status, undefined, `HTTP ${file.status} al descargar el archivo`);
     const bytes = await (file as unknown as { arrayBuffer(): Promise<ArrayBuffer> }).arrayBuffer();
+    // Metadata can lie or omit the size: enforce the cap on the real payload too.
+    if (bytes.byteLength > maxBytes) {
+      throw new WhatsAppMediaRejectedError('MEDIA_TOO_LARGE', 'El archivo supera el tamaño máximo permitido.');
+    }
     return { data: Buffer.from(bytes), mimeType: info.mime_type ?? 'application/octet-stream' };
   }
 

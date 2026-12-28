@@ -8,6 +8,7 @@ import {
   signDocumentDownloadToken,
   verifyDocumentDownloadToken,
 } from './document-download-token.js';
+import { assertDocumentFile } from '../../common/security/upload-validation.js';
 import { extractDocumentText } from './document-text.extractor.js';
 import type {
   DocumentCategoryValue,
@@ -101,12 +102,13 @@ export class DocumentsService {
   async upload(ctx: TenantContext, input: UploadDocumentDto) {
     const bytes = Buffer.from(input.contentBase64, 'base64');
     assertSupportedFile(input.fileName, bytes);
+    const canonicalMime = assertDocumentFile(input.fileName, input.mimeType, bytes);
 
     const extractedText =
       input.textOverride?.trim() ||
       (await extractDocumentText({
         fileName: input.fileName,
-        mimeType: input.mimeType,
+        mimeType: canonicalMime,
         bytes,
       }));
     const enabledForBot = input.enabledForBot ?? true;
@@ -123,7 +125,7 @@ export class DocumentsService {
           title,
           category,
           fileName: input.fileName.trim(),
-          mimeType: input.mimeType.trim(),
+          mimeType: canonicalMime,
           sizeBytes: bytes.length,
           contentBytes: bytes,
           extractedText: extractedText || null,
@@ -189,12 +191,13 @@ export class DocumentsService {
   async replace(ctx: TenantContext, documentId: string, input: ReplaceDocumentDto) {
     const bytes = Buffer.from(input.contentBase64, 'base64');
     assertSupportedFile(input.fileName, bytes);
+    const canonicalMime = assertDocumentFile(input.fileName, input.mimeType, bytes);
 
     const extractedText =
       input.textOverride?.trim() ||
       (await extractDocumentText({
         fileName: input.fileName,
-        mimeType: input.mimeType,
+        mimeType: canonicalMime,
         bytes,
       }));
     const hasText = extractedText.length > 0;
@@ -219,7 +222,7 @@ export class DocumentsService {
         where: { id: existing.id },
         data: {
           fileName: input.fileName.trim(),
-          mimeType: input.mimeType.trim(),
+          mimeType: canonicalMime,
           sizeBytes: bytes.length,
           contentBytes: bytes,
           extractedText: extractedText || null,

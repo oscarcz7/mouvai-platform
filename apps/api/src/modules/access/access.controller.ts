@@ -46,7 +46,7 @@ export class AccessController {
   @Roles('SUPERADMIN', 'ADMIN', 'GUARD')
   @Get('reservations/:id/ticket')
   getTicket(@CurrentTenant() ctx: TenantContext | undefined, @Param('id', ParseIdPipe) id: string) {
-    return this.accessService.getReservationTicket(requireTenant(ctx), id);
+    return this.accessService.getReservationTicketForStaff(requireTenant(ctx), id);
   }
 
   @Roles('SUPERADMIN', 'ADMIN')
@@ -102,6 +102,25 @@ export class AccessController {
   @Get('commands')
   listCommands(@CurrentTenant() ctx: TenantContext | undefined, @Query('limit') limit?: string) {
     return this.accessService.listGatewayCommands(requireTenant(ctx), parseLimit(limit, 50));
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'GUARD')
+  @Get('commands/:id')
+  getCommand(@CurrentTenant() ctx: TenantContext | undefined, @Param('id', ParseIdPipe) id: string) {
+    return this.accessService.getCommandStatus(requireTenant(ctx), id);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN')
+  @Post('credentials/:id/retry-revoke')
+  @HttpCode(200)
+  retryRevoke(@CurrentTenant() ctx: TenantContext | undefined, @Param('id', ParseIdPipe) id: string) {
+    return this.accessService.retryCredentialRevocation(requireTenant(ctx), id);
+  }
+
+  @Roles('SUPERADMIN', 'ADMIN', 'GUARD')
+  @Get('health')
+  health(@CurrentTenant() ctx: TenantContext | undefined) {
+    return this.accessService.getAccessHealth(requireTenant(ctx));
   }
 
   @Roles('SUPERADMIN', 'ADMIN', 'GUARD')

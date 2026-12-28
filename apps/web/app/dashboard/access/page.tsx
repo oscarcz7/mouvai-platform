@@ -34,6 +34,7 @@ interface ReaderRow {
   amenityIds: string[];
   status: 'ONLINE' | 'OFFLINE' | 'UNKNOWN';
   lastSeenAt: string | null;
+  isGuardhouse?: boolean;
 }
 
 interface AmenityOption {
@@ -79,6 +80,7 @@ export default function AccessControlPage() {
   const [port, setPort] = useState('80');
   const [doorNo, setDoorNo] = useState('1');
   const [serial, setSerial] = useState('');
+  const [isGuardhouse, setIsGuardhouse] = useState(true);
   const [selectedAmenityIds, setSelectedAmenityIds] = useState<string[]>([]);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -193,6 +195,7 @@ export default function AccessControlPage() {
     setPort('80');
     setDoorNo('1');
     setSerial('');
+    setIsGuardhouse(true);
     setSelectedAmenityIds([]);
     setError(null);
     setDrawerOpen(true);
@@ -207,6 +210,7 @@ export default function AccessControlPage() {
     setPort(String(r.port));
     setDoorNo(String(r.doorNo));
     setSerial(r.serial ?? '');
+    setIsGuardhouse(r.isGuardhouse ?? true);
     setSelectedAmenityIds(r.amenityIds);
     setError(null);
     setDrawerOpen(true);
@@ -234,6 +238,7 @@ export default function AccessControlPage() {
           port: Number(port) || (protocol === 'https' ? 443 : 80),
           doorNo: Number(doorNo) || 1,
           serial: serial || undefined,
+          isGuardhouse,
           amenityIds: selectedAmenityIds,
         },
       });
@@ -275,8 +280,31 @@ export default function AccessControlPage() {
     setOpenBusy(true);
     setOpenError(null);
     try {
-      await apiFetch(`/access/readers/${openTarget.id}/open`, { method: 'POST', body: { reason } });
-      setToast(`Orden de apertura remota encolada para ${openTarget.name}.`);
+      const cmd = await apiFetch<{ id: string }>(`/access/readers/${openTarget.id}/open`, {
+        method: 'POST',
+        body: { reason },
+      });
+      // La orden caduca a los 45 s: se espera el resultado real antes de confirmar.
+      const deadline = Date.now() + 50_000;
+      let finalStatus = 'PENDING';
+      let lastError: string | null = null;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const st = await apiFetch<{ status: string; lastError: string | null }>(`/access/commands/${cmd.id}`);
+        finalStatus = st.status;
+        lastError = st.lastError;
+        if (st.status === 'ACKED' || st.status === 'FAILED' || st.status === 'EXPIRED') break;
+      }
+      if (finalStatus !== 'ACKED') {
+        setOpenError(
+          finalStatus === 'EXPIRED'
+            ? 'La orden venció sin ejecutarse (¿gateway sin conexión?).'
+            : `No se confirmó la apertura${lastError ? `: ${lastError}` : '.'}`,
+        );
+        await loadLive();
+        return;
+      }
+      setToast(`Puerta abierta: ${openTarget.name}.`);
       setOpenTarget(null);
       setOpenReason('');
       await loadLive();
@@ -655,6 +683,11 @@ export default function AccessControlPage() {
           <label className="h-field">
             Serie (opcional)
             <input className="h-input" placeholder="DS-K1T344..." value={serial} onChange={(e) => setSerial(e.target.value)} />
+          </label>
+
+          <label className="h-field" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <input type="checkbox" checked={isGuardhouse} onChange={(e) => setIsGuardhouse(e.target.checked)} />
+            <span>Lector de garita (el rol Guardia puede verlo y abrirlo)</span>
           </label>
 
           <div className="h-field">

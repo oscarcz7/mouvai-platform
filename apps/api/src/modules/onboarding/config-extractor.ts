@@ -1,3 +1,4 @@
+import { resolveExtractModel } from '../messaging/ai-models.js';
 import Anthropic from '@anthropic-ai/sdk';
 import type { BuildingConfigImportJson } from '../tenants/tenants.service.js';
 
@@ -246,7 +247,7 @@ export class ClaudeConfigExtractor implements ConfigExtractor {
   async extract(input: ConfigExtractionInput): Promise<ConfigExtractionResult> {
     try {
       const client = new Anthropic({ apiKey: this.apiKey });
-      const model = process.env['WA_EXTRACT_MODEL'] || 'claude-sonnet-4-5-20250929';
+      const model = resolveExtractModel();
       const clipped = input.documentText.slice(0, 80_000);
       const response = await client.messages.create({
         model,

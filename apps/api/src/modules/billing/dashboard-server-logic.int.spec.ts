@@ -129,7 +129,8 @@ describe('Dashboard server-side logic (fees, due dates, parking, balance)', () =
       visitorName: 'Visitante Parqueo',
       nationalId: '1799887766',
       needsParking: true,
-      expectedAt: new Date().toISOString(),
+      // V3: the pass window is enforced, so the expected time matches the simulated check-in.
+      expectedAt: new Date(Date.now() - 100 * 60_000).toISOString(),
     });
     const checkInAt = new Date(Date.now() - 100 * 60_000);
     await visitsService.checkIn(ctx, visit.id, undefined, checkInAt);

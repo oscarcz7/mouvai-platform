@@ -3,12 +3,13 @@ import { generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { getLocalDateParts, zonedLocalToUtc } from '@mouvai/rules';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
-import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';
+import { JOB_QUEUE_TOKEN, type JobMeta, type JobQueue } from '../../common/queue/job-queue.interface.js';
 import { AccessService } from '../access/access.service.js';
 import { BillingService } from '../billing/billing.service.js';
 import { IncidentsService } from '../incidents/incidents.service.js';
 import { ReservationsService } from '../reservations/reservations.service.js';
 import { VisitsService } from '../visits/visits.service.js';
+import type { AgentTurnMetrics } from './ai-usage.js';
 import { createBuildingTools } from './building-tools.js';
 import {
   CONVERSATION_AGENT,
@@ -20,6 +21,8 @@ import {
 import { ConversationContextService, type ResidentContextInfo } from './conversation-context.service.js';
 import { ConversationStateService } from './conversation-state.service.js';
 import { WA_INBOUND_QUEUE } from './inbound.service.js';
+import { WaPolicyService } from './wa-policy.service.js';
+import { notifyStaffOfHandoff } from './handoff-notify.js';
 import { ManualSearchService } from './manual-search.service.js';
 import { PAYMENT_PROOF_EXTRACTOR, type PaymentProofExtractor } from './payment-proof-extractor.js';
 import { handlePaymentProof } from './payment-proof-flow.js';
@@ -41,6 +44,14 @@ interface ReplyOutcome {
 }
 
 const NON_TEXT_REPLY = 'Por ahora solo puedo leer mensajes de texto o fotos de comprobantes. Escríbeme tu consulta, por favor.';
+const RATE_LIMIT_REPLY =
+  'Estás enviando muchos mensajes seguidos. Dame un minuto para responderte y escríbeme de nuevo con calma, por favor.';
+const DAILY_CAP_REPLY =
+  'Llegaste al límite diario de consultas con el asistente. Si es urgente, escribe "hablar con administración" y una persona te atenderá.';
+const EXHAUSTED_REPLY =
+  'Tuvimos un problema para procesar tu mensaje. Ya avisamos a administración y una persona te responderá por este mismo chat.';
+/** A claim older than this is considered abandoned (worker crashed) and may be taken over. */
+const CLAIM_STALE_MINUTES = 4;
 const NOT_REGISTERED_REPLY =
   'No encontramos tu número registrado en el edificio. Escribe a administración para que te den de alta.';
 
@@ -68,16 +79,100 @@ export class InboundReplyService implements OnApplicationBootstrap {
     @Optional() @Inject(ConversationContextService) private readonly context?: ConversationContextService,
     @Optional() @Inject(ConversationStateService) private readonly state?: ConversationStateService,
     @Optional() @Inject(ManualSearchService) private readonly manual?: ManualSearchService,
+    @Optional() @Inject(WaPolicyService) private readonly policy?: WaPolicyService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
     if (process.env['NODE_ENV'] === 'test' || process.env['DISABLE_SCHEDULERS'] === 'true') return;
     try {
-      await this.queue.work(WA_INBOUND_QUEUE, async (payload) => this.handle(payload as InboundReplyJob));
+      await this.queue.work(WA_INBOUND_QUEUE, async (payload, meta) => this.handleWithRetryPolicy(payload as InboundReplyJob, meta));
     } catch (err) {
       // Never block API startup because of the worker.
       this.logger.error(
         JSON.stringify({ event: 'wa.worker_init_failed', message: err instanceof Error ? err.message : String(err) }),
+      );
+    }
+  }
+
+  /**
+   * W1: a failure is rethrown so pg-boss retries with backoff. On the last attempt the resident gets an
+   * apology, the chat is handed to staff, and the error is rethrown so the job lands in the dead-letter queue.
+   */
+  async handleWithRetryPolicy(job: InboundReplyJob, meta?: JobMeta): Promise<void> {
+    try {
+      await this.handle(job);
+    } catch (err) {
+      this.logger.error(
+        JSON.stringify({
+          event: 'wa.reply_failed',
+          tenantId: job.tenantId,
+          attempt: meta ? meta.retryCount + 1 : null,
+          error: err instanceof Error ? err.name : 'unknown',
+        }),
+      );
+      if (meta && meta.retryCount >= meta.retryLimit) await this.handleExhausted(job, err);
+      throw err;
+    }
+  }
+
+  /** Apology + human escalation once retries are exhausted. Best effort: never throws. */
+  async handleExhausted(job: InboundReplyJob, err: unknown): Promise<void> {
+    const ctx: TenantContext = { tenantId: job.tenantId, actorType: 'SYSTEM', actorId: 'wa-retry', channel: 'WHATSAPP' };
+    try {
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { id: job.tenantId },
+        select: { whatsappPhoneNumberId: true },
+      });
+      const rows = await this.prisma.withTenant(ctx, (tx) =>
+        tx.$queryRaw<Array<{ from_wa_id: string; processed_at: Date | null }>>`
+          SELECT from_wa_id, processed_at FROM wa_messages
+          WHERE wa_message_id = ${job.waMessageId} AND direction = 'INBOUND'`,
+      );
+      const inbound = rows[0];
+      if (!inbound || inbound.processed_at || !tenant?.whatsappPhoneNumberId) return;
+
+      let outboundId: string | null = null;
+      try {
+        outboundId = await this.sender.sendText({
+          phoneNumberId: tenant.whatsappPhoneNumberId,
+          to: inbound.from_wa_id,
+          body: EXHAUSTED_REPLY,
+        });
+      } catch (sendErr) {
+        this.logger.warn(
+          JSON.stringify({ event: 'wa.apology_failed', error: sendErr instanceof Error ? sendErr.name : 'unknown' }),
+        );
+      }
+      const minutes = (await this.policy?.getLimits(job.tenantId))?.handoffMinutes ?? 120;
+      await this.state?.setHandoff(job.tenantId, inbound.from_wa_id, minutes * 60_000);
+      await this.prisma.withTenant(ctx, async (tx) => {
+        if (outboundId) {
+          await tx.$executeRaw`INSERT INTO wa_messages
+              (id, tenant_id, wa_message_id, direction, from_wa_id, message_type, body_text, message_timestamp, processed_at)
+            VALUES (${generateUuidV7()}::uuid, ${job.tenantId}::uuid, ${outboundId}, 'OUTBOUND',
+              ${inbound.from_wa_id}, 'notice', ${EXHAUSTED_REPLY}, now(), now())
+            ON CONFLICT (tenant_id, wa_message_id) DO NOTHING`;
+        }
+        await tx.$executeRaw`UPDATE wa_messages SET processed_at = now()
+          WHERE wa_message_id = ${job.waMessageId} AND direction = 'INBOUND'`;
+        await tx.auditLog.create({
+          data: {
+            id: generateUuidV7(),
+            tenantId: job.tenantId,
+            actorType: 'SYSTEM',
+            actorId: 'wa-retry',
+            action: 'WA_REPLY_EXHAUSTED',
+            entity: 'WaMessage',
+            entityId: generateUuidV7(),
+            channel: 'WHATSAPP',
+            after: { waIdSuffix: inbound.from_wa_id.slice(-4), error: err instanceof Error ? err.name : 'unknown', apologySent: Boolean(outboundId) },
+          },
+        });
+      });
+      await notifyStaffOfHandoff(this.incidents, ctx, 'No se pudo responder automáticamente al residente tras varios intentos.');
+    } catch (escErr) {
+      this.logger.error(
+        JSON.stringify({ event: 'wa.escalation_failed', error: escErr instanceof Error ? escErr.name : 'unknown' }),
       );
     }
   }
@@ -116,19 +211,113 @@ export class InboundReplyService implements OnApplicationBootstrap {
       return;
     }
 
+    // W2: take the "processing" claim before anything is sent to Meta. A concurrent or duplicated job
+    // finds the claim and stays out; a crashed worker's claim goes stale and a retry takes over.
+    if (!(await this.claim(ctx, [job.waMessageId]))) {
+      this.logger.log(JSON.stringify({ event: 'wa.skipped_claimed', tenantId: job.tenantId }));
+      return;
+    }
+    try {
+      await this.process(job, ctx, tenant, inbound);
+    } catch (err) {
+      await this.release(ctx, [job.waMessageId]).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /** Atomically marks messages as being processed. Returns the ids actually claimed. */
+  private async claimRows(ctx: TenantContext, ids: string[]): Promise<string[]> {
+    const rows = await this.prisma.withTenant(ctx, (tx) =>
+      tx.$queryRaw<Array<{ wa_message_id?: string }>>`UPDATE wa_messages SET processing_at = now()
+        WHERE wa_message_id IN (${Prisma.join(ids)}) AND direction = 'INBOUND' AND processed_at IS NULL
+          AND (processing_at IS NULL OR processing_at < now() - make_interval(mins => ${CLAIM_STALE_MINUTES}))
+        RETURNING wa_message_id`,
+    );
+    return Array.isArray(rows) ? rows.map((r) => r.wa_message_id ?? ids[0]!) : [];
+  }
+
+  private async claim(ctx: TenantContext, ids: string[]): Promise<boolean> {
+    return (await this.claimRows(ctx, ids)).length > 0;
+  }
+
+  private async release(ctx: TenantContext, ids: string[]): Promise<void> {
+    await this.prisma.withTenant(ctx, (tx) =>
+      tx.$queryRaw`UPDATE wa_messages SET processing_at = NULL
+        WHERE wa_message_id IN (${Prisma.join(ids)}) AND direction = 'INBOUND' AND processed_at IS NULL
+        RETURNING wa_message_id`,
+    );
+  }
+
+  private async process(
+    job: InboundReplyJob,
+    ctx: TenantContext,
+    tenant: { whatsappPhoneNumberId: string | null; timezone: string | null },
+    inbound: {
+      from_wa_id: string;
+      message_type: string;
+      body_text: string | null;
+      media_id: string | null;
+      media_mime: string | null;
+      interactive_id?: string | null;
+    },
+  ): Promise<void> {
     // Coalesce rapid multi-bubble text bursts from the same resident into 1 LLM call and 1 Meta reply.
     let processedIds = [job.waMessageId];
     let combinedText = inbound.body_text;
     if (inbound.message_type === 'text' && inbound.body_text) {
       const burst = await this.loadPendingTextBurst(ctx, inbound.from_wa_id);
       if (burst.length > 1) {
-        processedIds = burst.map((m) => m.wa_message_id);
-        combinedText = burst.map((m) => m.body_text).join('\n');
+        // Other bubbles of the burst may already be claimed by another worker: only take the free ones.
+        const extra = burst.map((m) => m.wa_message_id).filter((id) => id !== job.waMessageId);
+        const claimedExtra = new Set(await this.claimRows(ctx, extra));
+        const usable = burst.filter((m) => m.wa_message_id === job.waMessageId || claimedExtra.has(m.wa_message_id));
+        processedIds = usable.map((m) => m.wa_message_id);
+        combinedText = usable.map((m) => m.body_text).join('\n');
+        if (processedIds.length === 0) processedIds = [job.waMessageId];
       }
     }
 
-    const phoneNumberId = tenant.whatsappPhoneNumberId;
+    const phoneNumberId = tenant.whatsappPhoneNumberId!;
+    try {
+      await this.sendReply(job, ctx, tenant, inbound, combinedText, processedIds, phoneNumberId);
+    } catch (err) {
+      if (processedIds.length > 1) await this.release(ctx, processedIds).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async sendReply(
+    job: InboundReplyJob,
+    ctx: TenantContext,
+    tenant: { timezone: string | null },
+    inbound: {
+      from_wa_id: string;
+      message_type: string;
+      body_text: string | null;
+      media_id: string | null;
+      media_mime: string | null;
+      interactive_id?: string | null;
+    },
+    combinedText: string | null,
+    processedIds: string[],
+    phoneNumberId: string,
+  ): Promise<void> {
     const timezone = tenant.timezone || 'America/Guayaquil';
+
+    // W4: per-sender throttle. Over the limit: one fixed notice per minute, no model call, nothing else runs.
+    if (this.policy) {
+      const limits = await this.policy.getLimits(job.tenantId);
+      if (await this.policy.isRateLimited(job.tenantId, inbound.from_wa_id, limits.ratePerMinute)) {
+        const alreadyWarned = await this.policy.noticeRecentlySent(job.tenantId, inbound.from_wa_id);
+        let noticeId: string | null = null;
+        if (!alreadyWarned) {
+          noticeId = await this.sender.sendText({ phoneNumberId, to: inbound.from_wa_id, body: RATE_LIMIT_REPLY });
+        }
+        await this.recordOutbound(ctx, job.tenantId, inbound.from_wa_id, noticeId, 'notice', RATE_LIMIT_REPLY, processedIds);
+        this.logger.warn(JSON.stringify({ event: 'wa.rate_limited', tenantId: job.tenantId, noticeSent: !alreadyWarned }));
+        return;
+      }
+    }
     const resident = await this.findResident(job.tenantId, inbound.from_wa_id, phoneNumberId, timezone);
 
     const outcome = await this.replyFor(
@@ -136,6 +325,7 @@ export class InboundReplyService implements OnApplicationBootstrap {
       { ...inbound, body_text: combinedText },
       resident,
       processedIds,
+      timezone,
     );
 
     let outboundId: string;
@@ -159,20 +349,9 @@ export class InboundReplyService implements OnApplicationBootstrap {
       outboundId = await this.sender.sendText({ phoneNumberId, to: inbound.from_wa_id, body: outcome.text });
     }
 
-    await this.prisma.withTenant(ctx, async (tx) => {
-      await tx.$executeRaw`INSERT INTO wa_messages
-          (id, tenant_id, wa_message_id, direction, from_wa_id, message_type, body_text, message_timestamp)
-        VALUES (${generateUuidV7()}::uuid, ${job.tenantId}::uuid, ${outboundId}, 'OUTBOUND',
-          ${inbound.from_wa_id}, ${outboundType}, ${outboundBody}, now())
-        ON CONFLICT (tenant_id, wa_message_id) DO NOTHING`;
-      if (processedIds.length === 1) {
-        await tx.$executeRaw`UPDATE wa_messages SET processed_at = now()
-          WHERE wa_message_id = ${processedIds[0]!} AND direction = 'INBOUND'`;
-      } else {
-        await tx.$executeRaw`UPDATE wa_messages SET processed_at = now()
-          WHERE wa_message_id IN (${Prisma.join(processedIds)}) AND direction = 'INBOUND'`;
-      }
-    });
+    // The reply is already with Meta: bookkeeping failures are logged and never rethrown, because a
+    // retry would send the same answer twice (W2).
+    await this.recordOutbound(ctx, job.tenantId, inbound.from_wa_id, outboundId, outboundType, outboundBody, processedIds);
 
     this.logger.log(
       JSON.stringify({
@@ -183,6 +362,42 @@ export class InboundReplyService implements OnApplicationBootstrap {
         outboundType,
       }),
     );
+  }
+
+  /** Stores the outbound row and marks the inbound messages processed in one transaction; never throws. */
+  private async recordOutbound(
+    ctx: TenantContext,
+    tenantId: string,
+    waId: string,
+    outboundId: string | null,
+    outboundType: string,
+    outboundBody: string,
+    processedIds: string[],
+  ): Promise<void> {
+    try {
+      await this.prisma.withTenant(ctx, async (tx) => {
+        if (outboundId) {
+          await tx.$executeRaw`INSERT INTO wa_messages
+              (id, tenant_id, wa_message_id, direction, from_wa_id, message_type, body_text, message_timestamp)
+            VALUES (${generateUuidV7()}::uuid, ${tenantId}::uuid, ${outboundId}, 'OUTBOUND',
+              ${waId}, ${outboundType}, ${outboundBody}, now())
+            ON CONFLICT (tenant_id, wa_message_id) DO NOTHING`;
+        }
+        if (processedIds.length === 1) {
+          await tx.$executeRaw`UPDATE wa_messages SET processed_at = now()
+            WHERE wa_message_id = ${processedIds[0]!} AND direction = 'INBOUND'`;
+        } else {
+          await tx.$executeRaw`UPDATE wa_messages SET processed_at = now()
+            WHERE wa_message_id IN (${Prisma.join(processedIds)}) AND direction = 'INBOUND'`;
+        }
+      });
+    } catch (err) {
+      this.logger.error(
+        JSON.stringify({ event: 'wa.record_failed', tenantId, error: err instanceof Error ? err.name : 'unknown' }),
+      );
+      // Last resort: at least stop the retry from answering again.
+      await this.markProcessed(ctx, processedIds).catch(() => undefined);
+    }
   }
 
   /** Monthly outbound count for Meta's 1,000 free customer-service replies quota monitoring. */
@@ -230,7 +445,11 @@ export class InboundReplyService implements OnApplicationBootstrap {
           LIMIT 6`,
       );
       return Array.isArray(rows) ? rows.filter((r) => Boolean(r.wa_message_id && r.body_text)) : [];
-    } catch {
+    } catch (err) {
+      // Degrades to answering the single message; never silent.
+      this.logger.warn(
+        JSON.stringify({ event: 'wa.burst_load_failed', error: err instanceof Error ? err.name : 'unknown' }),
+      );
       return [];
     }
   }
@@ -247,13 +466,19 @@ export class InboundReplyService implements OnApplicationBootstrap {
     },
     resident: ResidentProfile | null,
     currentMessageIds: string[],
+    timezone: string = 'America/Guayaquil',
   ): Promise<ReplyOutcome> {
     if (!resident) return { text: NOT_REGISTERED_REPLY };
     if (inbound.message_type === 'image') {
       const text = await handlePaymentProof(
         { prisma: this.prisma, billing: this.billing, extractor: this.extractor, sender: this.sender },
         resident,
-        { waMessageId: job.waMessageId, mediaId: inbound.media_id, mediaMime: inbound.media_mime },
+        {
+          waMessageId: job.waMessageId,
+          mediaId: inbound.media_id,
+          mediaMime: inbound.media_mime,
+          caption: inbound.body_text,
+        },
       );
       return { text };
     }
@@ -272,9 +497,11 @@ export class InboundReplyService implements OnApplicationBootstrap {
         incidents: this.incidents,
         manual: this.manual,
         state: this.state,
+        policy: this.policy,
       },
       resident,
       job.waMessageId,
+      { text: inbound.body_text, hasPending: await this.hasPendingAction(job.tenantId, inbound.from_wa_id) },
     );
 
     const direct = await tools.preempt?.(inbound.body_text, inbound.interactive_id ?? null);
@@ -285,28 +512,78 @@ export class InboundReplyService implements OnApplicationBootstrap {
       };
     }
 
+    // W4: daily token budget per resident. Deterministic replies above stay free and always available.
+    const day = WaPolicyService.dayKey(new Date(), timezone);
+    if (this.policy) {
+      const limits = await this.policy.getLimits(job.tenantId);
+      const used = await this.policy.tokensUsedToday(job.tenantId, inbound.from_wa_id, day);
+      if (used >= limits.dailyTokenCap) {
+        this.logger.warn(JSON.stringify({ event: 'wa.daily_cap_reached', tenantId: job.tenantId }));
+        return { text: DAILY_CAP_REPLY };
+      }
+    }
+    const usage = { inputTokens: 0, outputTokens: 0 };
+    let turnMetrics: AgentTurnMetrics | null = null;
+
     const [history, staticContext] = await Promise.all([
       this.loadHistory(job.tenantId, inbound.from_wa_id, currentMessageIds),
       this.context ? this.context.getStaticContext(job.tenantId) : Promise.resolve(''),
     ]);
     const dynamicContext = this.context ? this.context.buildDynamicContext(resident) : undefined;
 
-    const text = await this.agent.reply({
-      tenantId: job.tenantId,
-      fromWaId: inbound.from_wa_id,
-      text: inbound.body_text,
-      tools,
-      history,
+    let text: string;
+    try {
+      text = await this.agent.reply({
+        tenantId: job.tenantId,
+        fromWaId: inbound.from_wa_id,
+        text: inbound.body_text,
+        tools,
+        history,
+        onUsage: (u) => {
+          usage.inputTokens += u.inputTokens;
+          usage.outputTokens += u.outputTokens;
+        },
+        onMetrics: (m) => {
+          turnMetrics = m;
+        },
       ...(resident.timezone ? { timezone: resident.timezone } : {}),
       ...(staticContext ? { staticContext } : {}),
       ...(dynamicContext ? { dynamicContext } : {}),
-    });
+      });
+    } finally {
+      const metrics = turnMetrics as AgentTurnMetrics | null;
+      if (this.policy && metrics && metrics.llmCalls > 0) {
+        await this.policy.recordAiMetrics(job.tenantId, day, metrics).catch((err: unknown) =>
+          this.logger.error(
+            JSON.stringify({ event: 'wa.metrics_record_failed', error: err instanceof Error ? err.name : 'unknown' }),
+          ),
+        );
+      }
+      // Tokens are spent even when a later tool round fails, so they count against the budget.
+      if (this.policy && usage.inputTokens + usage.outputTokens > 0) {
+        await this.policy.recordUsage(job.tenantId, inbound.from_wa_id, day, usage).catch((err: unknown) =>
+          this.logger.error(
+            JSON.stringify({ event: 'wa.usage_record_failed', error: err instanceof Error ? err.name : 'unknown' }),
+          ),
+        );
+      }
+    }
 
     return {
       text,
       directOutbound: tools.consumeDirectOutbound?.() ?? null,
       buttons: tools.consumeReplyButtons?.() ?? null,
     };
+  }
+
+  /** WS6/A3: fail-open (true) so a state read error never hides the confirmation tools. */
+  private async hasPendingAction(tenantId: string, waId: string): Promise<boolean> {
+    if (!this.state) return false;
+    try {
+      return (await this.state.getPending(tenantId, waId, new Date())) != null;
+    } catch {
+      return true;
+    }
   }
 
   /** Last 8 messages of this conversation (both directions) from the past 60 minutes, oldest first. */

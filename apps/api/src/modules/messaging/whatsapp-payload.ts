@@ -1,6 +1,6 @@
 /**
  * Extracts inbound user messages from a WhatsApp Cloud API webhook payload.
- * Only `messages` are returned; delivery `statuses` are out of scope for this step.
+ * `extractInboundMessages` returns user messages; `extractMessageStatuses` returns Meta delivery statuses (W10).
  * Anything malformed is skipped rather than failing the whole delivery.
  */
 export interface InboundWhatsAppMessage {
@@ -57,7 +57,9 @@ export function extractInboundMessages(payload: unknown): InboundWhatsAppMessage
         const bodyText =
           type === 'text' && isObj(message['text']) && typeof message['text']['body'] === 'string'
             ? (message['text']['body'] as string).slice(0, 4096)
-            : interactive.title;
+            : type === 'image' && isObj(message['image']) && typeof message['image']['caption'] === 'string'
+              ? (message['image']['caption'] as string).slice(0, 1024) // WS2/F7: area hint for payment proofs
+              : interactive.title;
         out.push({
           phoneNumberId,
           waMessageId: id,
@@ -72,6 +74,54 @@ export function extractInboundMessages(payload: unknown): InboundWhatsAppMessage
             ? (message['image']['mime_type'] as string)
             : null,
           messageTimestamp: new Date(ts * 1000),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Delivery status of an outbound message, as reported by Meta (WS5/W10). */
+export interface WhatsAppMessageStatus {
+  phoneNumberId: string;
+  /** wamid of our outbound message. */
+  waMessageId: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  statusAt: Date;
+  errorCode: number | null;
+  errorMessage: string | null;
+}
+
+const STATUS_VALUES = new Set(['sent', 'delivered', 'read', 'failed']);
+
+export function extractMessageStatuses(payload: unknown): WhatsAppMessageStatus[] {
+  if (!isObj(payload) || payload['object'] !== 'whatsapp_business_account') return [];
+  const out: WhatsAppMessageStatus[] = [];
+  const entries = Array.isArray(payload['entry']) ? payload['entry'] : [];
+  for (const entry of entries) {
+    if (!isObj(entry) || !Array.isArray(entry['changes'])) continue;
+    for (const change of entry['changes']) {
+      if (!isObj(change) || !isObj(change['value'])) continue;
+      const value = change['value'];
+      const phoneNumberId = isObj(value['metadata']) ? value['metadata']['phone_number_id'] : undefined;
+      if (typeof phoneNumberId !== 'string' || !Array.isArray(value['statuses'])) continue;
+      for (const st of value['statuses']) {
+        if (!isObj(st)) continue;
+        const id = st['id'];
+        const status = st['status'];
+        const ts = Number(st['timestamp']);
+        if (typeof id !== 'string' || typeof status !== 'string' || !STATUS_VALUES.has(status)) continue;
+        const firstError = Array.isArray(st['errors']) && isObj(st['errors'][0]) ? st['errors'][0] : null;
+        const code = firstError && typeof firstError['code'] === 'number' ? firstError['code'] : null;
+        // Meta error text can echo user data: keep only a short, bounded fragment.
+        const title = firstError && typeof firstError['title'] === 'string' ? firstError['title'].slice(0, 200) : null;
+        out.push({
+          phoneNumberId,
+          waMessageId: id,
+          status: status as WhatsAppMessageStatus['status'],
+          statusAt: Number.isFinite(ts) ? new Date(ts * 1000) : new Date(),
+          errorCode: code,
+          errorMessage: title,
         });
       }
     }

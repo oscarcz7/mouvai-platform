@@ -14,6 +14,8 @@ import type {
 } from './conversation-agent.js';
 import type { ConversationStateService } from './conversation-state.service.js';
 import type { ManualSearchService } from './manual-search.service.js';
+import { notifyStaffOfHandoff } from './handoff-notify.js';
+import type { WaPolicyService } from './wa-policy.service.js';
 import {
   createReservationTools,
   formatBankAccounts,
@@ -21,15 +23,60 @@ import {
   RESERVATION_TOOL_DEFINITIONS,
   type Resident,
 } from './reservation-tools.js';
+import { Logger } from '@nestjs/common';
+import { formatManualEvidence } from './manual-evidence.js';
+import { isToolAllowedForRole, selectToolDefinitions } from './tool-policy.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
+
+const logger = new Logger('BuildingTools');
 
 export const CONFIRM_BUTTON_ID = 'mouvai_confirm';
 export const CANCEL_BUTTON_ID = 'mouvai_cancel';
 
-const CONFIRM_CANCEL_BUTTONS: InteractiveButtonOption[] = [
-  { id: CONFIRM_BUTTON_ID, title: 'Confirmar' },
-  { id: CANCEL_BUTTON_ID, title: 'Cancelar' },
-];
+/**
+ * WS5/W7: buttons carry the id of the turn that made the proposal (`mouvai_confirm:<turn>`), so a tap on an
+ * old message can never confirm a newer, different pending action.
+ */
+export function confirmCancelButtons(turnId: string): InteractiveButtonOption[] {
+  return [
+    { id: `${CONFIRM_BUTTON_ID}:${turnId}`.slice(0, 256), title: 'Confirmar' },
+    { id: `${CANCEL_BUTTON_ID}:${turnId}`.slice(0, 256), title: 'Cancelar' },
+  ];
+}
+
+/** Splits `mouvai_confirm:<turn>` into its decision and the turn token (legacy plain ids have no token). */
+export function parseButtonId(id: string | null | undefined): { decision: 'yes' | 'no'; token: string | null } | null {
+  if (!id) return null;
+  for (const [base, decision] of [
+    [CONFIRM_BUTTON_ID, 'yes'],
+    [CANCEL_BUTTON_ID, 'no'],
+  ] as const) {
+    if (id === base) return { decision, token: null };
+    if (id.startsWith(`${base}:`)) return { decision, token: id.slice(base.length + 1) };
+  }
+  return null;
+}
+
+const STALE_CONFIRMATION_REPLY =
+  'Esa confirmación corresponde a una solicitud anterior que ya no está vigente (se completó, se canceló o venció). Dime de nuevo qué necesitas y lo preparo.';
+const EXPLICIT_CONFIRMATION_REPLY =
+  'Esta acción modifica tu reserva. Para confirmarla responde "Sí, confirmo" o toca el botón Confirmar; si no, responde "No".';
+/** Acknowledgements strong enough to execute a cancellation or modification (a bare "ok"/"dale" is not). */
+const EXPLICIT_YES_WORDS = ['si', 'sip', 'confirmo', 'confirmar', 'confirma', 'confirmado', 'confirmada', 'acepto', 'correcto', 'adelante'];
+
+function hasExplicitYes(text: string): boolean {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ')
+    .split(/\s+/)
+    .some((w) => EXPLICIT_YES_WORDS.includes(w));
+}
+
+/** WS5/W9: emergency alerts per resident. */
+export const URGENT_DEDUP_MINUTES = 10;
+export const URGENT_MAX_PER_DAY = 3;
 
 const DEFAULT_TIMEZONE = 'America/Guayaquil';
 
@@ -44,6 +91,7 @@ export interface BuildingToolDeps {
   incidents?: IncidentsService;
   manual?: ManualSearchService;
   state?: ConversationStateService;
+  policy?: WaPolicyService;
   now?: () => Date;
 }
 
@@ -118,7 +166,8 @@ const EXTRA_TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     name: 'search_manual',
-    description: 'Busca normas en el reglamento y manual de convivencia del edificio (mascotas, mudanzas, ruido, multas, uso de áreas).',
+    description:
+      'Busca normas en el reglamento y manual de convivencia del edificio (mascotas, mudanzas, ruido, multas, uso de áreas). Devuelve fragmentos con su fuente: cítala. Si no hay evidencia, di que no lo sabes.',
     input_schema: {
       type: 'object',
       properties: {
@@ -174,7 +223,19 @@ function classifyYesNo(text: string): 'yes' | 'no' | null {
  * Every state-changing action (except emergencies) requires explicit confirmation via button or yes/no,
  * resolved deterministically in code (0 LLM tokens on confirmation).
  */
-export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, turnId: string): ConversationTools {
+export interface BuildingToolsOptions {
+  /** WS6/A3: último mensaje del residente, para exponer solo las herramientas de su intención. */
+  text?: string;
+  /** Hay una propuesta pendiente: se conservan las herramientas de reservas para confirmarla o ajustarla. */
+  hasPending?: boolean;
+}
+
+export function createBuildingTools(
+  deps: BuildingToolDeps,
+  resident: Resident,
+  turnId: string,
+  options: BuildingToolsOptions = {},
+): ConversationTools {
   const now = () => (deps.now ? deps.now() : new Date());
   const ctx: TenantContext = {
     tenantId: resident.tenantId,
@@ -202,7 +263,7 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
   const reservationToolNames = new Set(RESERVATION_TOOL_DEFINITIONS.map((d) => d.name));
 
   // Only expose definitions for services that are wired in this instance.
-  const definitions: ToolDefinition[] = [
+  const wiredDefinitions: ToolDefinition[] = [
     ...RESERVATION_TOOL_DEFINITIONS,
     ...EXTRA_TOOL_DEFINITIONS.filter((d) => {
       if (d.name === 'get_account_statement' || d.name === 'get_payment_proof_status') return Boolean(deps.billing);
@@ -215,15 +276,26 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
       return true;
     }),
   ];
+  // WS6/A3: por rol e intención. `run` rechaza lo que no se expuso (defensa en profundidad ante inyección).
+  const residentRole = (resident as Resident & { role?: string | null }).role ?? null;
+  const definitions = selectToolDefinitions(wiredDefinitions, {
+    role: residentRole,
+    ...(options.text !== undefined ? { text: options.text } : {}),
+    ...(options.hasPending !== undefined ? { hasPending: options.hasPending } : {}),
+  });
+  const exposedToolNames = new Set(definitions.map((d) => d.name));
 
   async function run(name: string, input: unknown): Promise<string> {
+    if (!exposedToolNames.has(name) || !isToolAllowedForRole(name, residentRole)) {
+      return `Herramienta desconocida o no habilitada: ${name}.`;
+    }
     if (reservationToolNames.has(name)) {
       const out = await reservationTools.run(name, input);
       if (
         (name === 'propose_booking' || name === 'propose_cancellation' || name === 'propose_modification') &&
         out.startsWith('Propuesta')
       ) {
-        replyButtons = CONFIRM_CANCEL_BUTTONS;
+        replyButtons = confirmCancelButtons(turnId);
       }
       return out;
     }
@@ -313,7 +385,7 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
         undefined,
         now(),
       );
-      replyButtons = CONFIRM_CANCEL_BUTTONS;
+      replyButtons = confirmCancelButtons(turnId);
       return `Propuesta de visita lista: ${visitorName} (ID ${nationalId}) el ${date} a las ${time}, ${needsParking ? `con parqueadero${plate ? ` (${plate})` : ''}` : 'sin parqueadero'}. Pide al residente confirmar.`;
     }
 
@@ -375,7 +447,7 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
         undefined,
         now(),
       );
-      replyButtons = CONFIRM_CANCEL_BUTTONS;
+      replyButtons = confirmCancelButtons(turnId);
       return `Propuesta de reporte lista: ${category} en ${location} (${urgency}) — "${description}". Pide al residente confirmar.`;
     }
 
@@ -383,6 +455,29 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
       const i = (input ?? {}) as Record<string, unknown>;
       const location = typeof i['location'] === 'string' ? i['location'].trim() : 'Edificio';
       const description = typeof i['description'] === 'string' ? i['description'].trim() : 'Emergencia reportada';
+
+      // W9: the same resident repeating an alert must not flood staff; a repeat within minutes is acknowledged.
+      const nowDate = now();
+      const recent = await deps.prisma.withTenant(ctx, async (tx) => {
+        if (!tx.ticket?.findMany) return [];
+        return tx.ticket.findMany({
+          where: {
+            tenantId: resident.tenantId,
+            reportedBy: resident.personId,
+            urgency: 'EMERGENCY',
+            createdAt: { gte: new Date(nowDate.getTime() - 24 * 60 * 60_000) },
+          },
+          select: { createdAt: true },
+          orderBy: { createdAt: 'desc' },
+        });
+      });
+      const last = recent[0]?.createdAt;
+      if (last && nowDate.getTime() - last.getTime() < URGENT_DEDUP_MINUTES * 60_000) {
+        return 'Ya registramos tu alerta de emergencia hace unos minutos y guardianía y administración ya están avisadas. No necesitas repetirla; si algo cambió, llama directamente a guardianía.';
+      }
+      if (recent.length >= URGENT_MAX_PER_DAY) {
+        return 'Ya se registraron varias alertas de emergencia desde tu número hoy y el equipo fue notificado. Para algo nuevo y urgente, llama directamente a guardianía o a las líneas de emergencia.';
+      }
       const { ticket } = await deps.incidents.create(
         ctx,
         { category: 'EMERGENCIA', location, description, urgency: 'EMERGENCY' },
@@ -396,27 +491,58 @@ export function createBuildingTools(deps: BuildingToolDeps, resident: Resident, 
         ? ((input as { query: string }).query)
         : '';
       const hits = await deps.manual.search(resident.tenantId, query, 3);
-      if (hits.length === 0) {
-        return 'No encontré esa norma en el manual cargado del edificio. Indica al residente que administración puede confirmarle ese detalle.';
-      }
-      return hits.map((h) => `[${h.documentName} · ${h.sectionTitle}]\n${h.content}`).join('\n\n');
+      const evidence = formatManualEvidence(hits);
+      // A4/A5: only counts, never the text. Flagged lines mean a document tried to instruct the assistant.
+      logger.log(
+        JSON.stringify({
+          event: 'wa.manual_evidence',
+          tenantId: resident.tenantId,
+          hits: hits.length,
+          flaggedLines: evidence.flagged,
+        }),
+      );
+      return evidence.text;
     }
 
     if (name === 'handoff_to_human' && deps.state) {
-      await deps.state.setHandoff(resident.tenantId, resident.waId, undefined, now());
-      return 'Conversación transferida al equipo de administración. El asistente quedará en pausa para que una persona responda aquí mismo.';
+      const reason = typeof (input as { reason?: unknown } | null)?.reason === 'string'
+        ? (input as { reason: string }).reason.trim().slice(0, 200)
+        : 'Solicitud del residente';
+      const limits = await deps.policy?.getLimits(resident.tenantId);
+      const minutes = limits?.handoffMinutes ?? 120;
+      await deps.state.startHandoff(resident.tenantId, resident.waId, { minutes, reason, actorId: resident.personId }, now());
+      // W6: staff must find out: open ticket on the board + structured log (no phone number, no chat text).
+      await notifyStaffOfHandoff(deps.incidents, ctx, reason);
+      const hours = minutes >= 120 ? `${Math.round(minutes / 60)} horas` : `${minutes} minutos`;
+      return `Conversación transferida al equipo de administración. El asistente queda en pausa por ${hours} (o hasta que una persona retome el chat) para que te respondan aquí mismo. Avisa al residente que el equipo ya fue notificado.`;
     }
 
     return `Herramienta desconocida o no habilitada: ${name}.`;
   }
 
   async function preempt(text: string, interactiveId?: string | null): Promise<string | null> {
-    const decision: 'yes' | 'no' | null =
-      interactiveId === CONFIRM_BUTTON_ID
-        ? 'yes'
-        : interactiveId === CANCEL_BUTTON_ID
-          ? 'no'
-          : classifyYesNo(text);
+    const button = parseButtonId(interactiveId);
+    const decision: 'yes' | 'no' | null = button ? button.decision : classifyYesNo(text);
+
+    // W7: a tokenised button only acts on the pending action it was issued for.
+    if (button?.token && deps.state) {
+      const current = await deps.state.getPending(resident.tenantId, resident.waId, now());
+      if (!current || current.proposedInTurn !== button.token) {
+                return STALE_CONFIRMATION_REPLY;
+      }
+    }
+    // W7: a bare "ok"/"dale" is not enough to cancel or modify a reservation.
+    if (!button && decision === 'yes' && deps.state) {
+      const current = await deps.state.getPending(resident.tenantId, resident.waId, now());
+      if (
+        current &&
+        current.proposedInTurn !== turnId &&
+        (current.kind === 'cancel_booking' || current.kind === 'modify_booking') &&
+        !hasExplicitYes(text)
+      ) {
+        return EXPLICIT_CONFIRMATION_REPLY;
+      }
+    }
 
     // 1. Check reservation pending booking / cancellation first (in-memory store).
     const resDirect = await reservationTools.preempt?.(decision === 'yes' ? 'sí' : decision === 'no' ? 'no' : text);

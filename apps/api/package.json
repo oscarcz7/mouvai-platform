@@ -14,13 +14,16 @@
     "test:int": "vitest run --config vitest.int.config.ts",
     "test:e2e": "echo \"e2e tests start in Phase 1\"",
     "prisma": "prisma",
+    "ai:eval": "tsx src/ai-eval/cli.ts",
     "seed:admin": "tsx --env-file=../../.env src/scripts/seed-admin.ts",
     "seed": "tsx --env-file=../../.env src/scripts/seed-noah.ts",
     "dev:tsx": "tsx watch --env-file=../../.env src/main.ts",
     "rehash:national-ids": "tsx --env-file=../../.env src/scripts/rehash-national-ids.ts",
     "staff:create": "tsx --env-file=../../.env src/scripts/staff-cli.ts create",
     "staff:reset-2fa": "tsx --env-file=../../.env src/scripts/staff-cli.ts reset-2fa",
-    "staff:reset-password": "tsx --env-file=../../.env src/scripts/staff-cli.ts reset-password"
+    "staff:reset-password": "tsx --env-file=../../.env src/scripts/staff-cli.ts reset-password",
+    "demo:seed": "tsx --env-file=../../.env src/scripts/seed-demo.ts",
+    "smoke:e2e": "tsx src/scripts/smoke-e2e.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",

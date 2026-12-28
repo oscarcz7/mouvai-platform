@@ -71,8 +71,8 @@ describe('cross-tenant references are rejected (FK checks bypass RLS)', () => {
         bank: 'b',
         amountCents: 100,
         transferDate: '2026-01-01T00:00:00Z',
-        reference: 'r',
-      }),
+        reference: 'REF-1',
+      }, new Date('2026-01-15T00:00:00Z')), // fixed clock: proof dates are validated (WS2/F5)
     ).rejects.toMatchObject({ code: 'UNIT_NOT_FOUND' });
     await expect(
       visits.registerVisit(ctx(a), {

@@ -22,23 +22,20 @@ export function subscribeAccessToken(listener: TokenListener): () => void {
   };
 }
 
+// El access token vive solo en memoria (no en sessionStorage/localStorage) para reducir el impacto
+// de un XSS; al recargar la página se recupera con /auth/refresh (cookie httpOnly del refresh token).
+let memoryAccessToken: string | null = null;
+
 export function getStoredAccessToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return sessionStorage.getItem(ACCESS_TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return memoryAccessToken;
 }
 
 export function setStoredAccessToken(token: string | null): void {
+  memoryAccessToken = token;
   if (typeof window !== 'undefined') {
     try {
-      if (token) {
-        sessionStorage.setItem(ACCESS_TOKEN_KEY, token);
-      } else {
-        sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-      }
+      // Limpia restos de versiones anteriores que guardaban el token en sessionStorage.
+      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
     } catch {
       // ignore storage errors
     }

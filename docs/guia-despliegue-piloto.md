@@ -117,6 +117,7 @@ openssl rand -hex 24      # GATEWAY_API_TOKEN
 | `COOKIE_SAME_SITE` | `lax` *(si conectas `api-mouvai.mouvpilatesstudio.com`)* o `none` *(si usas `mouvai-api.onrender.com`)* |
 | `ANTHROPIC_API_KEY` | *(tu API key de Anthropic)* |
 | `WA_AGENT_MODEL` | `claude-haiku-4-5` |
+| `WA_EXTRACT_MODEL` | `claude-sonnet-4-5` *(comprobantes, PDFs y onboarding; separado del chat)* |
 | `WA_DEBOUNCE_SECONDS` | `3` |
 | `WA_PHONE_NUMBER_ID` | *(de Meta / `.env`)* |
 | `WA_WABA_ID` | *(de Meta / `.env`)* |
@@ -212,5 +213,5 @@ Cuando instales el control físico de puertas en el edificio:
   cd /Users/oecz/Documents/personal/noah/mouvai-platform
   pnpm --filter @mouvai/gateway package
   ```
-  - Copia el paquete al equipo del edificio, configura `.env` (`API_URL=https://<TU_API_URL>`, `GATEWAY_API_TOKEN=<el mismo de Render>`, `TENANT_ID=<uuid del edificio>`) y `readers.json`.
+  - Copia el paquete al equipo del edificio, configura `.env` (`GATEWAY_API_URL=https://<TU_API_URL>`, `GATEWAY_API_TOKEN=<token del edificio: Acceso → Rotar token del Edge Gateway>`, `GATEWAY_MODE=hikvision`, `HIKVISION_USER/PASS`, `GATEWAY_READERS_FILE`) y `readers.json`. La guía detallada de instalación y prueba está en [guia-prueba-gateway-edificio.md](./guia-prueba-gateway-edificio.md).
   - Ejecuta `install-windows.ps1` (Windows) o `install-linux.sh` (Linux/Raspberry Pi) y verifica en **Acceso → Lectores** que aparezcan **En línea**.

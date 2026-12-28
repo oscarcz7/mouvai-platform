@@ -37,11 +37,12 @@ export interface ReservationTicketData {
     syncedAt: string | null;
   };
   readers: Array<{ id: string; code: string; name: string; status: string; ip: string }>;
-  qrDataUrl: string;
-  passToken: string;
-  passUrl: string;
-  whatsappMessage: string;
-  whatsappUrl: string;
+  /** null para el rol GUARD: la garita verifica, no emite (QR, enlace y mensaje ocultos). */
+  qrDataUrl: string | null;
+  passToken: string | null;
+  passUrl: string | null;
+  whatsappMessage: string | null;
+  whatsappUrl: string | null;
 }
 
 const SYNC_STATUS_META: Record<string, { label: string; bg: string; color: string }> = {
@@ -154,7 +155,7 @@ async function renderTicketPngBlob(ticket: ReservationTicketData): Promise<Blob>
     const img = new Image();
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('No se pudo cargar la imagen QR'));
-    img.src = ticket.qrDataUrl;
+    img.src = ticket.qrDataUrl ?? '';
   });
 
   const qrSize = 340;
@@ -223,14 +224,14 @@ export function QrTicketDrawer({
   }, [reservationId, loadTicket]);
 
   function getWhatsAppUrl(): string {
-    if (!ticket) return '#';
+    if (!ticket || !ticket.whatsappMessage) return '#';
     const clean = customPhone.replace(/[^\d]/g, '');
     const encoded = encodeURIComponent(ticket.whatsappMessage);
     return clean ? `https://wa.me/${clean}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
   }
 
   async function handleDownloadPng() {
-    if (!ticket) return;
+    if (!ticket || !ticket.qrDataUrl) return;
     try {
       const blob = await renderTicketPngBlob(ticket);
       const url = URL.createObjectURL(blob);
@@ -247,7 +248,7 @@ export function QrTicketDrawer({
   }
 
   async function handleCopyPng() {
-    if (!ticket) return;
+    if (!ticket || !ticket.qrDataUrl) return;
     try {
       const blob = await renderTicketPngBlob(ticket);
       if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
@@ -262,7 +263,7 @@ export function QrTicketDrawer({
   }
 
   async function handleCopyLink() {
-    if (!ticket) return;
+    if (!ticket || !ticket.passUrl) return;
     await navigator.clipboard.writeText(ticket.passUrl);
     setToast('Enlace del pase digital copiado al portapapeles.');
   }
@@ -392,11 +393,17 @@ export function QrTicketDrawer({
                   gap: '8px',
                 }}
               >
-                <img
-                  src={ticket.qrDataUrl}
-                  alt={`QR ${ticket.credential.code}`}
-                  style={{ width: '210px', height: '210px', borderRadius: '10px', border: '1px solid #e2e8f0' }}
-                />
+                {ticket.qrDataUrl ? (
+                  <img
+                    src={ticket.qrDataUrl}
+                    alt={`QR ${ticket.credential.code}`}
+                    style={{ width: '210px', height: '210px', borderRadius: '10px', border: '1px solid #e2e8f0' }}
+                  />
+                ) : (
+                  <div style={{ fontSize: '12px', color: 'var(--muted-foreground)', textAlign: 'center' }}>
+                    Código QR oculto para el rol Guardia. Escanea el QR del residente en el escáner de garita.
+                  </div>
+                )}
                 <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '17px', fontWeight: 700, letterSpacing: '0.06em' }}>
                   {ticket.credential.code}
                 </div>
@@ -424,7 +431,8 @@ export function QrTicketDrawer({
             </div>
           </div>
 
-          {/* WhatsApp Send Controls */}
+          {/* WhatsApp Send Controls (ocultos para GUARD: sin QR ni enlace) */}
+          {ticket.qrDataUrl && ticket.passUrl && (
           <div className="h-panel" style={{ display: 'grid', gap: '10px', padding: '14px' }}>
             <label className="h-field" style={{ margin: 0 }}>
               <span>Número de WhatsApp destino</span>
@@ -476,6 +484,7 @@ export function QrTicketDrawer({
               </a>
             </div>
           </div>
+          )}
 
           {/* Hikvision Sync Footer */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>

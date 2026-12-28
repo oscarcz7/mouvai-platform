@@ -1,4 +1,5 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import QRCode from 'qrcode';
@@ -15,6 +16,48 @@ import { assertAmenitiesInTenant } from '../../common/prisma/tenant-refs.js';
 import { VisitsService, type VisitQrVerificationResult } from '../visits/visits.service.js';
 
 export const OPEN_DOOR_REASON_MAX_LENGTH = 500;
+/** TTL de una orden de apertura remota: pasado este tiempo ya no se entrega ni se ejecuta (G1). */
+export const OPEN_DOOR_TTL_MS = 45_000;
+/** Intentos máximos de un REVOKE_CREDENTIAL antes de quedar en fallo definitivo (G2). */
+export const REVOKE_MAX_ATTEMPTS = 8;
+/** Minutos sin heartbeat tras los cuales se alerta que el gateway está caído (G11). */
+export const GATEWAY_OFFLINE_ALERT_MINUTES_DEFAULT = 10;
+
+const REVOKING_STATUSES = ['REVOKE_PENDING', 'REVOKED'] as const;
+
+/** Backoff exponencial para reintentos de REVOKE: 30 s, 1 min, 2 min ... tope 15 min. */
+export function revokeBackoffMs(attempts: number): number {
+  const exp = Math.max(0, attempts - 1);
+  return Math.min(15 * 60_000, 30_000 * 2 ** exp);
+}
+
+/** Enmascara un código de credencial dejando solo los últimos 4 caracteres (rol GUARD, G7). */
+export function maskCredentialCode(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const tail = value.length > 4 ? value.slice(-4) : '';
+  return `${'*'.repeat(Math.max(4, value.length - tail.length))}${tail}`;
+}
+
+function gatewayOfflineAlertMinutes(): number {
+  const raw = Number(process.env['GATEWAY_OFFLINE_ALERT_MINUTES']);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : GATEWAY_OFFLINE_ALERT_MINUTES_DEFAULT;
+}
+
+function isGuard(ctx: TenantContext): boolean {
+  return ctx.role === 'GUARD';
+}
+
+/** Clave natural de un evento cuando el gateway no envía externalEventId (G5). */
+export function naturalEventKey(parts: {
+  reader: string | null;
+  employeeNo?: string | null;
+  credentialCode?: string | null;
+  result: string;
+  occurredAtMs: number;
+}): string {
+  const raw = [parts.reader ?? '', parts.employeeNo ?? '', parts.credentialCode ?? '', parts.result, parts.occurredAtMs].join('|');
+  return `nat:${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+}
 
 export interface UpsertReaderInput {
   id?: string;
@@ -27,6 +70,7 @@ export interface UpsertReaderInput {
   port?: number;
   doorNo?: number;
   firmware?: string;
+  isGuardhouse?: boolean;
   amenityIds: string[];
 }
 
@@ -51,6 +95,8 @@ export interface GatewayEventInput {
   credentialCode?: string;
   result: 'GRANTED' | 'DENIED';
   occurredAt: string;
+  /** Id único del evento en el lector (p. ej. serialNo ISAPI). Si falta se deriva una clave natural. */
+  externalEventId?: string;
   rawPayload?: unknown;
 }
 
@@ -100,12 +146,18 @@ export interface ReservationQrVerificationResult {
   employeeNo: string | null;
   code: string | null;
   readers: Array<{ id: string; code: string; name: string; status: string }>;
+  /** OVER_CAPACITY: ya ingresaron tantas personas como las autorizadas (aviso, no bloquea). */
+  warning: 'OVER_CAPACITY' | null;
+  entriesCount: number | null;
+  entriesLimit: number | null;
 }
 
 export type QrVerificationResult = VisitQrVerificationResult | ReservationQrVerificationResult;
 
 @Injectable()
 export class AccessService {
+  private readonly logger = new Logger(AccessService.name);
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Optional() @Inject(VisitsService) private readonly visitsService?: VisitsService,
@@ -315,6 +367,11 @@ export class AccessService {
       await tx.credential.update({
         where: { id: cred.id },
         data: { syncStatus: nextStatus },
+      });
+      // G3: un UPSERT aún no entregado no debe cargar una credencial que ya se revoca.
+      await tx.gatewayCommand.updateMany({
+        where: { tenantId: ctx.tenantId, credentialId: cred.id, type: 'UPSERT_CREDENTIAL', status: 'PENDING' },
+        data: { status: 'EXPIRED', lastError: 'Credencial en revocación' },
       });
 
       for (const readerId of cred.readerIds) {
@@ -594,6 +651,29 @@ export class AccessService {
   }
 
   /**
+   * Ticket para el dashboard según rol (G7): la garita verifica, no emite. Para GUARD se quitan
+   * QR, enlace y mensaje, y los códigos salen enmascarados.
+   */
+  async getReservationTicketForStaff(ctx: TenantContext, reservationId: string) {
+    const ticket = await this.getReservationTicket(ctx, reservationId);
+    if (!isGuard(ctx)) return ticket;
+    return {
+      ...ticket,
+      personWaPhone: null as string | null,
+      credential: {
+        ...ticket.credential,
+        code: maskCredentialCode(ticket.credential.code) ?? '',
+        employeeNo: maskCredentialCode(ticket.credential.employeeNo) ?? '',
+      },
+      qrDataUrl: null as string | null,
+      passToken: null as string | null,
+      passUrl: null as string | null,
+      whatsappMessage: null as string | null,
+      whatsappUrl: null as string | null,
+    };
+  }
+
+  /**
    * Public endpoint backing /passes/:token — verified via HMAC signature, returns zero PII.
    */
   async getPublicPass(token: string) {
@@ -750,7 +830,8 @@ export class AccessService {
   async listReaders(ctx: TenantContext) {
     return this.prisma.withTenant(ctx, (tx) =>
       tx.reader.findMany({
-        where: { tenantId: ctx.tenantId },
+        // G9: el rol GUARD solo ve los lectores marcados como de garita.
+        where: { tenantId: ctx.tenantId, ...(isGuard(ctx) ? { isGuardhouse: true } : {}) },
         orderBy: { code: 'asc' },
       }),
     );
@@ -781,6 +862,7 @@ export class AccessService {
               port: input.port ?? (input.protocol === 'https' ? 443 : 80),
               doorNo: input.doorNo ?? 1,
               firmware: input.firmware?.trim() || existing.firmware,
+              isGuardhouse: input.isGuardhouse ?? existing.isGuardhouse,
               amenityIds: Array.from(new Set(input.amenityIds)),
             },
           })
@@ -797,6 +879,7 @@ export class AccessService {
               port: input.port ?? (input.protocol === 'https' ? 443 : 80),
               doorNo: input.doorNo ?? 1,
               firmware: input.firmware?.trim() || null,
+              isGuardhouse: input.isGuardhouse ?? true,
               amenityIds: Array.from(new Set(input.amenityIds)),
             },
           });
@@ -811,7 +894,13 @@ export class AccessService {
           entity: 'Reader',
           entityId: reader.id,
           channel: ctx.channel,
-          after: { code: reader.code, ip: reader.ip, doorNo: reader.doorNo, amenityIds: reader.amenityIds },
+          after: {
+            code: reader.code,
+            ip: reader.ip,
+            doorNo: reader.doorNo,
+            isGuardhouse: reader.isGuardhouse,
+            amenityIds: reader.amenityIds,
+          },
         },
       });
 
@@ -819,14 +908,96 @@ export class AccessService {
     });
   }
 
-  async deleteReader(ctx: TenantContext, readerId: string) {
+  async deleteReader(ctx: TenantContext, readerId: string, now: Date = new Date()) {
     return this.prisma.withTenant(ctx, async (tx) => {
       const existing = await tx.reader.findFirst({ where: { id: readerId, tenantId: ctx.tenantId } });
       if (!existing) {
         throw new DomainError('READER_NOT_FOUND', 'Lector no encontrado.', 404);
       }
+
+      // G10: las órdenes aún no ejecutadas sobre este lector ya no tienen destino.
+      await tx.gatewayCommand.updateMany({
+        where: {
+          tenantId: ctx.tenantId,
+          readerId: existing.id,
+          status: { in: ['PENDING', 'PROCESSING'] },
+          type: { in: ['UPSERT_CREDENTIAL', 'OPEN_DOOR', 'PING'] },
+        },
+        data: { status: 'EXPIRED', lastError: 'Lector eliminado' },
+      });
+      // Los REVOKE aún no entregados se reemplazan por los que llevan la foto del lector.
+      await tx.gatewayCommand.updateMany({
+        where: {
+          tenantId: ctx.tenantId,
+          readerId: existing.id,
+          status: 'PENDING',
+          type: 'REVOKE_CREDENTIAL',
+        },
+        data: { status: 'EXPIRED', lastError: 'Reemplazado por revocación de lector eliminado' },
+      });
+
+      // G10: revocar en el equipo las credenciales cargadas en este lector. Al borrar el lector el
+      // comando pierde su relación, por eso se guarda una foto del destino en el payload.
+      const credentials = await tx.credential.findMany({
+        where: {
+          tenantId: ctx.tenantId,
+          readerIds: { has: existing.id },
+          syncStatus: { in: ['PENDING', 'LOADED', 'ERROR', 'REVOKE_PENDING'] },
+        },
+      });
+      let revokeQueued = 0;
+      for (const cred of credentials) {
+        const loadedHere = cred.syncStatus !== 'PENDING' || cred.syncedAt !== null;
+        if (loadedHere) {
+          await tx.gatewayCommand.create({
+            data: {
+              id: generateUuidV7(now.getTime()),
+              tenantId: ctx.tenantId,
+              readerId: existing.id,
+              credentialId: cred.id,
+              idempotencyKey: `revoke-reader-delete:${cred.id}:${existing.id}`,
+              type: 'REVOKE_CREDENTIAL',
+              payload: {
+                employeeNo: cred.employeeNo,
+                cardNo: cred.code,
+                readerSnapshot: {
+                  id: existing.id,
+                  code: existing.code,
+                  name: existing.name,
+                  protocol: existing.protocol,
+                  ip: existing.ip,
+                  port: existing.port,
+                  doorNo: existing.doorNo,
+                },
+              },
+              status: 'PENDING',
+            },
+          });
+          revokeQueued++;
+        }
+        const remaining = cred.readerIds.filter((id) => id !== existing.id);
+        await tx.credential.update({
+          where: { id: cred.id },
+          data: { readerIds: remaining },
+        });
+      }
+
       await tx.reader.delete({ where: { id: existing.id } });
-      return { deleted: true };
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'READER_DELETED',
+          entity: 'Reader',
+          entityId: existing.id,
+          channel: ctx.channel,
+          before: { code: existing.code, ip: existing.ip, doorNo: existing.doorNo, amenityIds: existing.amenityIds },
+          after: { credentialsAffected: credentials.length, revokeQueued },
+        },
+      });
+      return { deleted: true, credentialsAffected: credentials.length, revokeQueued };
     });
   }
 
@@ -851,6 +1022,17 @@ export class AccessService {
       if (!reader) {
         throw new DomainError('READER_NOT_FOUND', 'Lector no encontrado.', 404);
       }
+      // G9: GUARD solo opera lectores de garita; nadie abre un lector sin conexión.
+      if (isGuard(ctx) && !reader.isGuardhouse) {
+        throw new DomainError('READER_NOT_ALLOWED', 'No tienes permiso para abrir este lector.', 403);
+      }
+      if (reader.status === 'OFFLINE') {
+        throw new DomainError(
+          'READER_OFFLINE',
+          'El lector está sin conexión. No se envió la orden de apertura.',
+          409,
+        );
+      }
       const cmd = await tx.gatewayCommand.create({
         data: {
           id: generateUuidV7(now.getTime()),
@@ -860,6 +1042,7 @@ export class AccessService {
           type: 'OPEN_DOOR',
           payload: { doorNo: reader.doorNo, reason: trimmedReason },
           status: 'PENDING',
+          expiresAt: new Date(now.getTime() + OPEN_DOOR_TTL_MS),
         },
       });
       await tx.auditLog.create({
@@ -880,9 +1063,13 @@ export class AccessService {
   }
 
   async listGatewayCommands(ctx: TenantContext, limit = 50) {
-    return this.prisma.withTenant(ctx, (tx) =>
+    const rows = await this.prisma.withTenant(ctx, (tx) =>
       tx.gatewayCommand.findMany({
-        where: { tenantId: ctx.tenantId },
+        // G7/G9: el GUARD solo ve órdenes de apertura de lectores de garita (los UPSERT llevan nombres de residentes).
+        where: {
+          tenantId: ctx.tenantId,
+          ...(isGuard(ctx) ? { type: 'OPEN_DOOR' as const, reader: { isGuardhouse: true } } : {}),
+        },
         include: {
           reader: { select: { id: true, code: true, name: true, ip: true } },
           credential: { select: { id: true, employeeNo: true, code: true, syncStatus: true } },
@@ -891,10 +1078,75 @@ export class AccessService {
         take: Math.min(200, Math.max(1, limit)),
       }),
     );
+    if (!isGuard(ctx)) return rows;
+    // G7: el GUARD no ve códigos completos (ni en la credencial ni en el payload del comando).
+    return rows.map((row) => {
+      const payload =
+        row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+          ? { ...(row.payload as Record<string, unknown>) }
+          : row.payload;
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        const p = payload as Record<string, unknown>;
+        if (typeof p['cardNo'] === 'string') p['cardNo'] = maskCredentialCode(p['cardNo']);
+        if (typeof p['employeeNo'] === 'string') p['employeeNo'] = maskCredentialCode(p['employeeNo']);
+      }
+      return {
+        ...row,
+        payload,
+        credential: row.credential
+          ? {
+              ...row.credential,
+              code: maskCredentialCode(row.credential.code) ?? '',
+              employeeNo: maskCredentialCode(row.credential.employeeNo) ?? '',
+            }
+          : null,
+      };
+    });
+  }
+
+  /** Estado de una orden (la UI hace polling corto tras pedir una apertura remota). */
+  async getCommandStatus(ctx: TenantContext, commandId: string, now: Date = new Date()) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const cmd = await tx.gatewayCommand.findFirst({
+        where: {
+          id: commandId,
+          tenantId: ctx.tenantId,
+          ...(isGuard(ctx) ? { reader: { isGuardhouse: true } } : {}),
+        },
+      });
+      if (!cmd || (isGuard(ctx) && cmd.type !== 'OPEN_DOOR')) {
+        throw new DomainError('COMMAND_NOT_FOUND', 'Comando no encontrado.', 404);
+      }
+      let status = cmd.status;
+      let lastError = cmd.lastError;
+      if (status === 'PENDING' && cmd.expiresAt && cmd.expiresAt < now) {
+        await tx.gatewayCommand.update({
+          where: { id: cmd.id },
+          data: { status: 'EXPIRED', lastError: 'Orden vencida antes de ser entregada al gateway' },
+        });
+        status = 'EXPIRED';
+        lastError = 'Orden vencida antes de ser entregada al gateway';
+      } else if (status === 'PROCESSING' && cmd.type === 'OPEN_DOOR' && cmd.expiresAt && cmd.expiresAt < now) {
+        await tx.gatewayCommand.update({
+          where: { id: cmd.id },
+          data: { status: 'FAILED', lastError: 'Sin confirmación del lector' },
+        });
+        status = 'FAILED';
+        lastError = 'Sin confirmación del lector';
+      }
+      return {
+        id: cmd.id,
+        type: cmd.type,
+        status,
+        lastError,
+        expiresAt: cmd.expiresAt?.toISOString() ?? null,
+        ackedAt: cmd.ackedAt?.toISOString() ?? null,
+      };
+    });
   }
 
   async listAccessEvents(ctx: TenantContext, limit = 50) {
-    return this.prisma.withTenant(ctx, (tx) =>
+    const rows = await this.prisma.withTenant(ctx, (tx) =>
       tx.accessEvent.findMany({
         where: { tenantId: ctx.tenantId },
         include: {
@@ -904,11 +1156,184 @@ export class AccessService {
         take: Math.min(200, Math.max(1, limit)),
       }),
     );
+    if (!isGuard(ctx)) return rows;
+    return rows.map((row) => ({
+      ...row,
+      employeeNo: maskCredentialCode(row.employeeNo),
+      credentialCode: maskCredentialCode(row.credentialCode),
+    }));
+  }
+
+  /** Reintenta manualmente la revocación de una credencial cuyo REVOKE falló (G2). */
+  async retryCredentialRevocation(ctx: TenantContext, credentialId: string, now: Date = new Date()) {
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const cred = await tx.credential.findFirst({ where: { id: credentialId, tenantId: ctx.tenantId } });
+      if (!cred) throw new DomainError('CREDENTIAL_NOT_FOUND', 'Credencial no encontrada.', 404);
+      if (cred.syncStatus !== 'REVOKE_PENDING') {
+        throw new DomainError(
+          'CREDENTIAL_NOT_REVOKING',
+          'Solo se puede reintentar la revocación de credenciales con revocación pendiente.',
+          422,
+        );
+      }
+      const readers = await tx.reader.findMany({
+        where: { tenantId: ctx.tenantId, id: { in: cred.readerIds } },
+        select: { id: true },
+      });
+      const commands = await tx.gatewayCommand.findMany({
+        where: { tenantId: ctx.tenantId, credentialId: cred.id, type: 'REVOKE_CREDENTIAL' },
+        orderBy: { createdAt: 'desc' },
+      });
+      let queued = 0;
+      for (const reader of readers) {
+        const latest = commands.find((c) => c.readerId === reader.id);
+        if (latest && (latest.status === 'ACKED' || latest.status === 'PENDING' || latest.status === 'PROCESSING')) {
+          continue;
+        }
+        await tx.gatewayCommand.create({
+          data: {
+            id: generateUuidV7(now.getTime()),
+            tenantId: ctx.tenantId,
+            readerId: reader.id,
+            credentialId: cred.id,
+            idempotencyKey: `revoke-retry:${cred.id}:${reader.id}:${now.getTime()}`,
+            type: 'REVOKE_CREDENTIAL',
+            payload: { employeeNo: cred.employeeNo, cardNo: cred.code },
+            status: 'PENDING',
+          },
+        });
+        queued++;
+      }
+      if (readers.length === 0) {
+        await tx.credential.update({ where: { id: cred.id }, data: { syncStatus: 'REVOKED', lastError: null } });
+      }
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId: ctx.tenantId,
+          actorType: ctx.actorType,
+          actorId: ctx.actorId,
+          action: 'CREDENTIAL_REVOKE_RETRIED',
+          entity: 'Credential',
+          entityId: cred.id,
+          channel: ctx.channel,
+          after: { queued },
+        },
+      });
+      return { credentialId: cred.id, queued };
+    });
+  }
+
+  /** Resumen de salud del acceso: gateway, lectores y revocaciones fallidas (G2/G11). */
+  async getAccessHealth(ctx: TenantContext, now: Date = new Date()) {
+    const thresholdMinutes = gatewayOfflineAlertMinutes();
+    return this.prisma.withTenant(ctx, async (tx) => {
+      const [tenant, readers, pending, revokeFailed] = await Promise.all([
+        tx.tenant.findUnique({ where: { id: ctx.tenantId }, select: { gatewayLastSeenAt: true } }),
+        tx.reader.groupBy({ by: ['status'], where: { tenantId: ctx.tenantId }, _count: { _all: true } }),
+        tx.gatewayCommand.count({ where: { tenantId: ctx.tenantId, status: 'PENDING' } }),
+        tx.gatewayCommand.count({
+          where: {
+            tenantId: ctx.tenantId,
+            type: 'REVOKE_CREDENTIAL',
+            status: 'FAILED',
+            credential: { syncStatus: 'REVOKE_PENDING' },
+          },
+        }),
+      ]);
+      const lastSeen = tenant?.gatewayLastSeenAt ?? null;
+      const minutesSinceSeen = lastSeen ? Math.floor((now.getTime() - lastSeen.getTime()) / 60_000) : null;
+      const count = (st: string) => readers.find((r) => r.status === st)?._count._all ?? 0;
+      return {
+        gateway: {
+          lastSeenAt: lastSeen?.toISOString() ?? null,
+          minutesSinceSeen,
+          thresholdMinutes,
+          online: minutesSinceSeen !== null && minutesSinceSeen < thresholdMinutes,
+        },
+        readers: { online: count('ONLINE'), offline: count('OFFLINE'), unknown: count('UNKNOWN') },
+        commands: { pending, revokeFailed },
+      };
+    });
+  }
+
+  /**
+   * Job periódico: vence órdenes caducadas y alerta (una vez por caída) cuando un gateway lleva
+   * más de N minutos sin heartbeat. Marca sus lectores como OFFLINE (G1/G11).
+   */
+  async runGatewayWatchdogAllTenants(now: Date = new Date()): Promise<{ alerts: number; expired: number }> {
+    const thresholdMinutes = gatewayOfflineAlertMinutes();
+    const tenants = await this.prisma.tenant.findMany({
+      where: { gatewayLastSeenAt: { not: null } },
+      select: { id: true, gatewayLastSeenAt: true, gatewayAlertedAt: true },
+    });
+    let alerts = 0;
+    let expired = 0;
+    for (const t of tenants) {
+      const ctx: TenantContext = { tenantId: t.id, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' };
+      await this.prisma.withTenant(ctx, async (tx) => {
+        const expiredNow = await tx.gatewayCommand.updateMany({
+          where: { tenantId: t.id, status: 'PENDING', expiresAt: { lt: now } },
+          data: { status: 'EXPIRED', lastError: 'Orden vencida antes de ser entregada al gateway' },
+        });
+        expired += expiredNow.count;
+        const silentMs = now.getTime() - (t.gatewayLastSeenAt?.getTime() ?? now.getTime());
+        if (silentMs < thresholdMinutes * 60_000 || t.gatewayAlertedAt) return;
+        await tx.tenant.update({ where: { id: t.id }, data: { gatewayAlertedAt: now } });
+        await tx.reader.updateMany({
+          where: { tenantId: t.id, status: 'ONLINE' },
+          data: { status: 'OFFLINE' },
+        });
+        await tx.auditLog.create({
+          data: {
+            id: generateUuidV7(now.getTime()),
+            tenantId: t.id,
+            actorType: 'SYSTEM',
+            actorId: 'scheduler',
+            action: 'GATEWAY_OFFLINE_ALERT',
+            entity: 'Tenant',
+            entityId: t.id,
+            channel: 'SYSTEM',
+            after: { lastSeenAt: t.gatewayLastSeenAt?.toISOString() ?? null, thresholdMinutes },
+          },
+        });
+        this.logger.error(
+          JSON.stringify({ event: 'gateway.offline', tenantId: t.id, minutesSilent: Math.floor(silentMs / 60_000) }),
+        );
+        alerts++;
+      });
+    }
+    return { alerts, expired };
   }
 
   // --- Edge Gateway Machine-to-Machine Protocol ---
 
-  async pullGatewayCommands(tenantIdOrCode: string, limit = 20) {
+  private async auditSystem(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    action: string,
+    entity: string,
+    entityId: string,
+    now: Date,
+    data: { before?: Prisma.InputJsonValue; after?: Prisma.InputJsonValue },
+  ): Promise<void> {
+    await tx.auditLog.create({
+      data: {
+        id: generateUuidV7(now.getTime()),
+        tenantId,
+        actorType: 'SYSTEM',
+        actorId: 'edge-gateway',
+        action,
+        entity,
+        entityId,
+        channel: 'SYSTEM',
+        ...(data.before !== undefined ? { before: data.before } : {}),
+        ...(data.after !== undefined ? { after: data.after } : {}),
+      },
+    });
+  }
+
+  async pullGatewayCommands(tenantIdOrCode: string, limit = 20, now: Date = new Date()) {
     const tenantId = await this.resolveTenantId(tenantIdOrCode);
     const ctx: TenantContext = {
       tenantId,
@@ -916,55 +1341,114 @@ export class AccessService {
       actorId: 'edge-gateway',
       channel: 'SYSTEM',
     };
+    const take = Math.min(50, Math.max(1, limit));
 
     return this.prisma.withTenant(ctx, async (tx) => {
-      // Reap commands stuck in PROCESSING for > 5 minutes (e.g., gateway crash before ACK)
-      const staleBefore = new Date(Date.now() - 5 * 60 * 1000);
+      // G1: órdenes vencidas nunca se entregan; un OPEN_DOOR entregado y sin ack vencido no se reencola.
+      await tx.gatewayCommand.updateMany({
+        where: { tenantId, status: 'PENDING', expiresAt: { lt: now } },
+        data: { status: 'EXPIRED', lastError: 'Orden vencida antes de ser entregada al gateway' },
+      });
+      const staleBefore = new Date(now.getTime() - 5 * 60 * 1000);
       await tx.gatewayCommand.updateMany({
         where: {
           tenantId,
           status: 'PROCESSING',
-          updatedAt: { lt: staleBefore },
-          attempts: { lt: 5 },
+          type: 'OPEN_DOOR',
+          OR: [{ expiresAt: { lt: now } }, { expiresAt: null, updatedAt: { lt: staleBefore } }],
         },
-        data: { status: 'PENDING' },
+        data: { status: 'FAILED', lastError: 'Sin confirmación del lector' },
       });
 
-      const pending = await tx.gatewayCommand.findMany({
-        where: { tenantId, status: 'PENDING' },
+      // Comandos colgados en PROCESSING > 5 min (el gateway cayó antes del ACK): reencolar o agotar.
+      await tx.gatewayCommand.updateMany({
+        where: { tenantId, status: 'PROCESSING', type: { not: 'OPEN_DOOR' }, updatedAt: { lt: staleBefore }, attempts: { lt: 5 } },
+        data: { status: 'PENDING' },
+      });
+      const exhausted = await tx.gatewayCommand.findMany({
+        where: { tenantId, status: 'PROCESSING', type: { not: 'OPEN_DOOR' }, updatedAt: { lt: staleBefore }, attempts: { gte: 5 } },
+        select: { id: true, type: true, credentialId: true },
+      });
+      for (const ex of exhausted) {
+        await tx.gatewayCommand.update({
+          where: { id: ex.id },
+          data: { status: 'FAILED', lastError: 'Se agotaron los intentos sin confirmación del gateway' },
+        });
+        if (ex.type === 'REVOKE_CREDENTIAL') {
+          await this.reportRevokeFailedFinal(tx, tenantId, ex.id, ex.credentialId, now);
+        }
+      }
+
+      // G3: no entregar UPSERT de credenciales que ya se están revocando.
+      await tx.gatewayCommand.updateMany({
+        where: {
+          tenantId,
+          status: 'PENDING',
+          type: 'UPSERT_CREDENTIAL',
+          credential: { syncStatus: { in: [...REVOKING_STATUSES] } },
+        },
+        data: { status: 'EXPIRED', lastError: 'Credencial en revocación' },
+      });
+
+      // G4: reclamo atómico; dos pulls concurrentes nunca reciben el mismo comando.
+      const claimed = await tx.$queryRaw<Array<{ id: string }>>`
+        UPDATE gateway_commands
+           SET status = 'PROCESSING'::"GatewayCommandStatus",
+               attempts = attempts + 1,
+               updated_at = ${now}::timestamptz
+         WHERE id IN (
+           SELECT id FROM gateway_commands
+            WHERE tenant_id = ${tenantId}::uuid
+              AND status = 'PENDING'::"GatewayCommandStatus"
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ${now}::timestamptz)
+              AND (expires_at IS NULL OR expires_at > ${now}::timestamptz)
+            ORDER BY created_at ASC
+            LIMIT ${take}
+            FOR UPDATE SKIP LOCKED
+         )
+        RETURNING id`;
+      if (claimed.length === 0) return [];
+
+      const rows = await tx.gatewayCommand.findMany({
+        where: { tenantId, id: { in: claimed.map((c) => c.id) } },
         include: {
           reader: {
-            select: {
-              id: true,
-              code: true,
-              name: true,
-              protocol: true,
-              ip: true,
-              port: true,
-              doorNo: true,
-            },
+            select: { id: true, code: true, name: true, protocol: true, ip: true, port: true, doorNo: true },
           },
         },
         orderBy: { createdAt: 'asc' },
-        take: Math.min(50, Math.max(1, limit)),
       });
 
-      for (const cmd of pending) {
-        await tx.gatewayCommand.update({
-          where: { id: cmd.id },
-          data: { status: 'PROCESSING', attempts: { increment: 1 } },
-        });
-      }
-
-      return pending.map((cmd) => ({
-        id: cmd.id,
-        idempotencyKey: cmd.idempotencyKey,
-        type: cmd.type,
-        payload: cmd.payload,
-        reader: cmd.reader,
-        credentialId: cmd.credentialId,
-      }));
+      return rows.map((cmd) => {
+        const payload = (cmd.payload ?? {}) as Record<string, unknown>;
+        const snapshot = payload['readerSnapshot'];
+        return {
+          id: cmd.id,
+          idempotencyKey: cmd.idempotencyKey,
+          type: cmd.type,
+          payload: cmd.payload,
+          reader: cmd.reader ?? (snapshot && typeof snapshot === 'object' ? snapshot : null),
+          credentialId: cmd.credentialId,
+          expiresAt: cmd.expiresAt?.toISOString() ?? null,
+        };
+      });
     });
+  }
+
+  private async reportRevokeFailedFinal(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    commandId: string,
+    credentialId: string | null,
+    now: Date,
+  ): Promise<void> {
+    await this.auditSystem(tx, tenantId, 'GATEWAY_REVOKE_FAILED_FINAL', 'GatewayCommand', commandId, now, {
+      after: { credentialId, maxAttempts: REVOKE_MAX_ATTEMPTS },
+    });
+    // Alerta operable desde Cloud Logging (sin PII).
+    this.logger.error(
+      JSON.stringify({ event: 'gateway.revoke_failed_final', tenantId, commandId, credentialId }),
+    );
   }
 
   async ackGatewayCommand(
@@ -986,15 +1470,42 @@ export class AccessService {
       if (!cmd) {
         throw new DomainError('COMMAND_NOT_FOUND', 'Comando no encontrado.', 404);
       }
+      // ACK repetido de un comando ya confirmado: idempotente.
+      if (cmd.status === 'ACKED' && input.ok) return cmd;
+
+      const errorText = input.ok ? null : input.error?.slice(0, 500) || 'Error desconocido en lector';
+
+      // G2: un REVOKE fallido se reintenta con backoff hasta REVOKE_MAX_ATTEMPTS.
+      let nextStatus: 'ACKED' | 'FAILED' | 'PENDING' = input.ok ? 'ACKED' : 'FAILED';
+      let nextAttemptAt: Date | null = null;
+      let revokeFinalFailure = false;
+      if (!input.ok && cmd.type === 'REVOKE_CREDENTIAL') {
+        if (cmd.attempts < REVOKE_MAX_ATTEMPTS) {
+          nextStatus = 'PENDING';
+          nextAttemptAt = new Date(now.getTime() + revokeBackoffMs(cmd.attempts));
+        } else {
+          revokeFinalFailure = true;
+        }
+      }
 
       const updated = await tx.gatewayCommand.update({
         where: { id: cmd.id },
         data: {
-          status: input.ok ? 'ACKED' : 'FAILED',
-          lastError: input.ok ? null : input.error?.slice(0, 500) || 'Error desconocido en lector',
-          ackedAt: now,
+          status: nextStatus,
+          lastError: errorText,
+          ackedAt: nextStatus === 'PENDING' ? null : now,
+          nextAttemptAt,
         },
       });
+
+      if (revokeFinalFailure) {
+        await this.reportRevokeFailedFinal(tx, tenantId, cmd.id, cmd.credentialId, now);
+      }
+      if (cmd.type === 'OPEN_DOOR') {
+        await this.auditSystem(tx, tenantId, 'READER_REMOTE_OPEN_RESULT', 'Reader', cmd.readerId ?? cmd.id, now, {
+          after: { commandId: cmd.id, ok: input.ok, error: errorText },
+        });
+      }
 
       if (cmd.credentialId) {
         const [credential, siblingCommands] = await Promise.all([
@@ -1003,7 +1514,7 @@ export class AccessService {
             select: { id: true, syncStatus: true },
           }),
           tx.gatewayCommand.findMany({
-            where: { tenantId, credentialId: cmd.credentialId, type: cmd.type },
+            where: { tenantId, credentialId: cmd.credentialId, type: cmd.type, status: { not: 'EXPIRED' } },
             orderBy: { createdAt: 'desc' },
           }),
         ]);
@@ -1017,16 +1528,21 @@ export class AccessService {
         const latestCommands = Array.from(latestByReader.values());
 
         if (cmd.type === 'UPSERT_CREDENTIAL') {
-          const anyFailed = latestCommands.some((c) => c.status === 'FAILED');
-          const allAcked = latestCommands.length > 0 && latestCommands.every((c) => c.status === 'ACKED');
-          await tx.credential.update({
-            where: { id: cmd.credentialId },
-            data: {
-              syncStatus: allAcked ? 'LOADED' : anyFailed ? 'ERROR' : 'PENDING',
-              lastError: anyFailed ? updated.lastError : null,
-              syncedAt: allAcked ? now : undefined,
-            },
-          });
+          // G3: un ACK tardío de UPSERT nunca pisa una credencial en revocación o revocada.
+          const revoking =
+            credential && (REVOKING_STATUSES as readonly string[]).includes(credential.syncStatus);
+          if (credential && !revoking) {
+            const anyFailed = latestCommands.some((c) => c.status === 'FAILED');
+            const allAcked = latestCommands.length > 0 && latestCommands.every((c) => c.status === 'ACKED');
+            await tx.credential.update({
+              where: { id: cmd.credentialId },
+              data: {
+                syncStatus: allAcked ? 'LOADED' : anyFailed ? 'ERROR' : 'PENDING',
+                lastError: anyFailed ? updated.lastError : null,
+                syncedAt: allAcked ? now : undefined,
+              },
+            });
+          }
         } else if (cmd.type === 'REVOKE_CREDENTIAL' && credential?.syncStatus === 'REVOKE_PENDING') {
           const allAcked = latestCommands.length > 0 && latestCommands.every((c) => c.status === 'ACKED');
           await tx.credential.update({
@@ -1057,6 +1573,18 @@ export class AccessService {
     };
 
     return this.prisma.withTenant(ctx, async (tx) => {
+      // G11: el heartbeat del gateway (incluso sin lectores) alimenta la alerta de silencio.
+      const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { gatewayAlertedAt: true } });
+      await tx.tenant.update({
+        where: { id: tenantId },
+        data: { gatewayLastSeenAt: now, gatewayAlertedAt: null },
+      });
+      if (tenant?.gatewayAlertedAt) {
+        await this.auditSystem(tx, tenantId, 'GATEWAY_RECOVERED', 'Tenant', tenantId, now, {
+          after: { alertedAt: tenant.gatewayAlertedAt.toISOString() },
+        });
+      }
+
       let updatedCount = 0;
       for (const item of input.readers ?? []) {
         const reader = item.readerId
@@ -1065,14 +1593,21 @@ export class AccessService {
             ? await tx.reader.findUnique({ where: { tenantId_code: { tenantId, code: item.code } } })
             : null;
         if (!reader) continue;
+        const nextStatus = item.online ? 'ONLINE' : 'OFFLINE';
         await tx.reader.update({
           where: { id: reader.id },
           data: {
-            status: item.online ? 'ONLINE' : 'OFFLINE',
+            status: nextStatus,
             firmware: item.firmware ?? reader.firmware,
             lastSeenAt: now,
           },
         });
+        if (reader.status !== nextStatus) {
+          await this.auditSystem(tx, tenantId, 'READER_STATUS_CHANGED', 'Reader', reader.id, now, {
+            before: { status: reader.status },
+            after: { status: nextStatus },
+          });
+        }
         updatedCount++;
       }
       return { ok: true, updatedCount, serverTime: now.toISOString() };
@@ -1094,6 +1629,7 @@ export class AccessService {
 
     return this.prisma.withTenant(ctx, async (tx) => {
       let inserted = 0;
+      let duplicates = 0;
       for (const ev of events) {
         const reader = ev.readerId
           ? await tx.reader.findFirst({ where: { id: ev.readerId, tenantId } })
@@ -1113,22 +1649,40 @@ export class AccessService {
               })
             : null;
 
-        await tx.accessEvent.create({
-          data: {
-            id: generateUuidV7(now.getTime()),
-            tenantId,
-            readerId: reader?.id ?? null,
-            credentialId: credential?.id ?? null,
-            employeeNo: ev.employeeNo ?? credential?.employeeNo ?? null,
-            credentialCode: ev.credentialCode ?? credential?.code ?? null,
-            result: ev.result === 'GRANTED' ? 'GRANTED' : 'DENIED',
-            occurredAt: new Date(ev.occurredAt),
-            rawPayload: (ev.rawPayload as Prisma.InputJsonValue | undefined) ?? Prisma.JsonNull,
-          },
+        const occurredAt = new Date(ev.occurredAt);
+        const result = ev.result === 'GRANTED' ? 'GRANTED' : 'DENIED';
+        // G5: idempotencia. Sin externalEventId se usa una clave natural determinista.
+        const externalEventId =
+          ev.externalEventId?.trim() ||
+          naturalEventKey({
+            reader: reader?.id ?? ev.readerCode ?? ev.readerId ?? null,
+            employeeNo: ev.employeeNo ?? null,
+            credentialCode: ev.credentialCode ?? null,
+            result,
+            occurredAtMs: occurredAt.getTime(),
+          });
+
+        const created = await tx.accessEvent.createMany({
+          data: [
+            {
+              id: generateUuidV7(now.getTime()),
+              tenantId,
+              readerId: reader?.id ?? null,
+              credentialId: credential?.id ?? null,
+              employeeNo: ev.employeeNo ?? credential?.employeeNo ?? null,
+              credentialCode: ev.credentialCode ?? credential?.code ?? null,
+              result,
+              occurredAt,
+              externalEventId,
+              rawPayload: (ev.rawPayload as Prisma.InputJsonValue | undefined) ?? Prisma.JsonNull,
+            },
+          ],
+          skipDuplicates: true,
         });
-        inserted++;
+        if (created.count > 0) inserted++;
+        else duplicates++;
       }
-      return { inserted };
+      return { inserted, duplicates };
     });
   }
 
@@ -1164,13 +1718,15 @@ export class AccessService {
             readerId: null,
             credentialId: null,
             employeeNo: result.unitNumber ? `VISITA ${result.unitNumber}` : 'VISITA',
-            credentialCode: result.visitorName ?? 'PASE VISITA',
+            credentialCode: 'PASE VISITA', // nunca el nombre del visitante (PII)
             result: result.valid ? 'GRANTED' : 'DENIED',
             occurredAt: now,
             rawPayload: {
               source: 'GARITA_SCANNER',
               kind: 'VISIT',
               status: result.status,
+              // V4: a re-scan of a used pass is a DUPLICATE denial, not a success.
+              ...(result.warning === 'DUPLICATE_SCAN' ? { reason: 'DUPLICATE' } : {}),
               visitId: result.visitId,
               actorId: ctx.actorId,
             },
@@ -1203,6 +1759,9 @@ export class AccessService {
           employeeNo: null,
           code: null,
           readers: [],
+          warning: null,
+          entriesCount: null,
+          entriesLimit: null,
         };
       }
       credentialIdFromToken = tokenPayload.cid;
@@ -1282,6 +1841,9 @@ export class AccessService {
           employeeNo: null,
           code: null,
           readers: [],
+          warning: null,
+          entriesCount: null,
+          entriesLimit: null,
         };
       }
 
@@ -1289,7 +1851,11 @@ export class AccessService {
       const readers =
         credential.readerIds.length > 0
           ? await tx.reader.findMany({
-              where: { tenantId: ctx.tenantId, id: { in: credential.readerIds } },
+              where: {
+                tenantId: ctx.tenantId,
+                id: { in: credential.readerIds },
+                ...(isGuard(ctx) ? { isGuardhouse: true } : {}),
+              },
               select: { id: true, code: true, name: true, status: true },
             })
           : [];
@@ -1319,6 +1885,20 @@ export class AccessService {
         message = 'El horario de esta reserva ya finalizó.';
       }
 
+      // G8: ingresos ya registrados contra los asistentes declarados (o maxOpens). Es un aviso, no bloquea.
+      let warning: 'OVER_CAPACITY' | null = null;
+      let entriesCount: number | null = null;
+      const entriesLimit: number | null = credential.maxOpens ?? res.declaredAttendees ?? null;
+      if (valid) {
+        entriesCount = await tx.accessEvent.count({
+          where: { tenantId: ctx.tenantId, credentialId: credential.id, result: 'GRANTED' },
+        });
+        if (entriesLimit !== null && entriesCount >= entriesLimit) {
+          warning = 'OVER_CAPACITY';
+          message = `Atención: ya ingresaron ${entriesCount} de ${entriesLimit} personas autorizadas. Confirma con el residente antes de permitir más ingresos.`;
+        }
+      }
+
       await tx.accessEvent.create({
         data: {
           id: generateUuidV7(now.getTime()),
@@ -1335,6 +1915,7 @@ export class AccessService {
             status,
             reservationId: res.id,
             actorId: ctx.actorId,
+            ...(warning ? { warning, entriesCount, entriesLimit } : {}),
           },
         },
       });
@@ -1353,9 +1934,12 @@ export class AccessService {
         endsAt: res.endsAt.toISOString(),
         validFrom: credential.validFrom.toISOString(),
         validTo: credential.validTo.toISOString(),
-        employeeNo: credential.employeeNo,
-        code: credential.code,
+        employeeNo: isGuard(ctx) ? maskCredentialCode(credential.employeeNo) : credential.employeeNo,
+        code: isGuard(ctx) ? maskCredentialCode(credential.code) : credential.code,
         readers,
+        warning,
+        entriesCount,
+        entriesLimit,
       };
     });
   }

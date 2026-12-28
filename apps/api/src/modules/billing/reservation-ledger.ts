@@ -189,3 +189,15 @@ export async function postCancellationFeeCharge(
   });
   return params.feeCents;
 }
+
+/** Sum of upfront charges (CLEANING + RENTAL_FEE) due before confirmation. Falls back to total if unknown. */
+export function upfrontCentsFromCharges(charges: unknown, totalCents: number): number {
+  if (!Array.isArray(charges)) return totalCents;
+  return (charges as Charge[]).reduce<number>(
+    (sum, c) =>
+      (c.type === 'CLEANING' || c.type === 'RENTAL_FEE') && typeof c.amountCents === 'number'
+        ? sum + c.amountCents
+        : sum,
+    0,
+  );
+}

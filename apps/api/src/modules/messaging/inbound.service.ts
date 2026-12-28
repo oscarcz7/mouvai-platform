@@ -3,7 +3,12 @@ import { generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';
-import { extractInboundMessages, type InboundWhatsAppMessage } from './whatsapp-payload.js';
+import {
+  extractInboundMessages,
+  extractMessageStatuses,
+  type InboundWhatsAppMessage,
+  type WhatsAppMessageStatus,
+} from './whatsapp-payload.js';
 
 export const WA_INBOUND_QUEUE = 'wa-inbound';
 
@@ -11,7 +16,21 @@ export interface InboundResult {
   received: number;
   stored: number;
   unknownNumber: number;
+  /** W10: delivery statuses applied to outbound messages. */
+  statuses: number;
 }
+
+/** Retry policy for the reply worker (W1): 3 retries, 10s base with exponential backoff, then dead-letter. */
+export const WA_INBOUND_DEAD_QUEUE = 'wa-inbound.dead';
+export const WA_INBOUND_RETRY = {
+  retryLimit: 3,
+  retryDelay: 10,
+  retryBackoff: true,
+  deadLetter: WA_INBOUND_DEAD_QUEUE,
+  expireInSeconds: 300,
+} as const;
+
+const STATUS_RANK: Record<WhatsAppMessageStatus['status'], number> = { sent: 1, delivered: 2, read: 3, failed: 4 };
 
 @Injectable()
 export class InboundService {
@@ -29,7 +48,7 @@ export class InboundService {
    */
   async handlePayload(payload: unknown, now: Date = new Date()): Promise<InboundResult> {
     const messages = extractInboundMessages(payload);
-    const result: InboundResult = { received: messages.length, stored: 0, unknownNumber: 0 };
+    const result: InboundResult = { received: messages.length, stored: 0, unknownNumber: 0, statuses: 0 };
 
     const byNumber = new Map<string, InboundWhatsAppMessage[]>();
     for (const m of messages) {
@@ -66,16 +85,76 @@ export class InboundService {
       result.stored += created.length;
       const debounceSec = this.debounceSeconds();
       for (const row of created) {
-        await this.queue.enqueue(
-          WA_INBOUND_QUEUE,
-          { tenantId: tenant.id, waMessageId: row.wa_message_id },
-          debounceSec > 0 ? { startAfter: debounceSec } : undefined,
-        );
+        // WS7/O4: el mensaje ya está guardado; si encolar falla (arranque en frío, BD despertando) el
+        // webhook igual responde 200 rápido para que Meta no reintente, y queda traza sin PII.
+        try {
+          await this.queue.enqueue(
+            WA_INBOUND_QUEUE,
+            { tenantId: tenant.id, waMessageId: row.wa_message_id },
+            {
+              ...(debounceSec > 0 ? { startAfter: debounceSec } : {}),
+              ...WA_INBOUND_RETRY,
+              singletonKey: `wa-inbound:${tenant.id}:${row.wa_message_id}`,
+            },
+          );
+        } catch (err) {
+          this.logger.error(
+            JSON.stringify({ event: 'wa.enqueue_failed', tenantId: tenant.id, error: err instanceof Error ? err.name : 'unknown' }),
+          );
+        }
       }
     }
 
+    result.statuses = await this.applyStatuses(extractMessageStatuses(payload));
+
     this.logger.log(JSON.stringify({ event: 'wa.inbound', ...result }));
     return result;
+  }
+
+  /**
+   * W10: records Meta delivery statuses on our outbound rows. Statuses arrive out of order, so a row
+   * only moves forward (sent < delivered < read); `failed` always wins and keeps Meta's error code.
+   */
+  private async applyStatuses(statuses: WhatsAppMessageStatus[]): Promise<number> {
+    let applied = 0;
+    for (const st of statuses) {
+      const tenant = await this.prisma.tenant.findUnique({
+        where: { whatsappPhoneNumberId: st.phoneNumberId },
+        select: { id: true },
+      });
+      if (!tenant) continue;
+      const ctx: TenantContext = { tenantId: tenant.id, actorType: 'SYSTEM', actorId: 'whatsapp-status', channel: 'WHATSAPP' };
+      const rank = STATUS_RANK[st.status];
+      const changed = await this.prisma.withTenant(ctx, async (tx) => {
+        const count = await tx.$executeRaw`UPDATE wa_messages
+          SET delivery_status = ${st.status}, delivery_status_at = ${st.statusAt},
+              delivery_error_code = ${st.errorCode}, delivery_error = ${st.errorMessage}
+          WHERE wa_message_id = ${st.waMessageId} AND direction = 'OUTBOUND'
+            AND (delivery_status IS NULL
+              OR CASE delivery_status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 ELSE 4 END < ${rank})`;
+        if (count > 0 && st.status === 'failed') {
+          await tx.auditLog.create({
+            data: {
+              id: generateUuidV7(),
+              tenantId: tenant.id,
+              actorType: 'SYSTEM',
+              actorId: 'whatsapp-status',
+              action: 'WA_DELIVERY_FAILED',
+              entity: 'WaMessage',
+              entityId: generateUuidV7(),
+              channel: 'WHATSAPP',
+              after: { waMessageId: st.waMessageId, errorCode: st.errorCode },
+            },
+          });
+        }
+        return count;
+      });
+      if (changed > 0) applied += 1;
+      if (changed > 0 && st.status === 'failed') {
+        this.logger.warn(JSON.stringify({ event: 'wa.delivery_failed', tenantId: tenant.id, errorCode: st.errorCode }));
+      }
+    }
+    return applied;
   }
 
   /**

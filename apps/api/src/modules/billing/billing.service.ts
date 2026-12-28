@@ -1,31 +1,110 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
+import { createProofFileStorage, type ProofFileStorage } from '../../common/storage/proof-file-storage.js';
 import { AccessService } from '../access/access.service.js';
 import { assertReservationInTenant, assertUnitInTenant } from '../../common/prisma/tenant-refs.js';
 import { computeArrearsMonths, reservationLedgerRef } from './arrears.js';
-import { chargeCents, ensureCleaningCharge, syncRentalFeeCharge } from './reservation-ledger.js';
-import { resolveMonthlyFeePeriod, summarizeMonthlyBalance } from './monthly-fees.js';
+import { assertProofFile, assertProofSize } from '../../common/security/upload-validation.js';
+import {
+  chargeCents,
+  ensureCleaningCharge,
+  syncExtraGuestCharge,
+  syncRentalFeeCharge,
+  upfrontCentsFromCharges,
+} from './reservation-ledger.js';
+import {
+  assertMonthlyFeeWindow,
+  monthlyFeeVoidRef,
+  resolveMonthlyFeePeriod,
+  summarizeCollectedBreakdown,
+  summarizeMonthlyBalance,
+} from './monthly-fees.js';
 import { monthKeyInZone, monthStartUtc, shiftMonthKey } from '../../common/time/zoned-time.js';
+import { JOB_QUEUE_TOKEN, type JobQueue, BILLING_NOTIFY_QUEUE } from '../../common/queue/job-queue.interface.js';
+import {
+  assertManualLedgerEntry,
+  checkRecipient,
+  isSameTransfer,
+  validateProofFields,
+} from './payment-proof-checks.js';
 
-/** Sum of upfront charges (CLEANING + RENTAL_FEE) due before confirmation. Falls back to total if unknown. */
-function upfrontCentsFromCharges(charges: unknown, totalCents: number): number {
-  if (!Array.isArray(charges)) return totalCents;
-  return charges.reduce<number>((sum, c) => {
-    const item = c as { type?: unknown; amountCents?: unknown };
-    return (item.type === 'CLEANING' || item.type === 'RENTAL_FEE') && typeof item.amountCents === 'number'
-      ? sum + item.amountCents
-      : sum;
-  }, 0);
+export interface ApproveProofOptions {
+  /** F3: explicit confirmation to approve a possible duplicate. */
+  confirmDuplicate?: boolean;
+  /** F2: SUPERADMIN justification to approve a proof they registered themselves. */
+  overrideReason?: string;
 }
+
+const INACTIVE_RESERVATION_STATUSES = ['EXPIRED', 'CANCELLED'];
 
 @Injectable()
 export class BillingService {
+  private readonly logger = new Logger(BillingService.name);
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Optional() @Inject(AccessService) private readonly accessService?: AccessService,
+    @Optional() @Inject(JOB_QUEUE_TOKEN) private readonly queue?: JobQueue,
   ) {}
+
+  /** WS7/O7: almacenamiento de archivos de comprobantes detrás de una interfaz (hoy: BD). */
+  private readonly proofFiles: ProofFileStorage = createProofFileStorage();
+
+  /** F8: asks the messaging module (via the job queue) to notify the resident. Never blocks billing. */
+  private async notifyResident(payload: {
+    tenantId: string;
+    proofId: string;
+    kind: 'APPROVED' | 'REJECTED';
+    reservationConfirmed?: boolean;
+    outstandingCents?: number;
+    anomaly?: string | null;
+  }): Promise<void> {
+    if (!this.queue) return;
+    try {
+      await this.queue.enqueue(BILLING_NOTIFY_QUEUE, payload);
+    } catch (err) {
+      this.logger.warn(
+        JSON.stringify({ event: 'billing.notify_enqueue_failed', reason: err instanceof Error ? err.name : 'unknown' }),
+      );
+    }
+  }
+
+  /** Sequential receipt per tenant; call inside the transaction that records the payment. */
+  private async issueReceipt(
+    tx: Prisma.TransactionClient,
+    params: {
+      tenantId: string;
+      unitId: string;
+      amountCents: number;
+      paymentProofId: string | null;
+      ledgerEntryIds: string[];
+      now: Date;
+    },
+  ) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'receipt:' + params.tenantId}))`;
+    const lastReceipt = await tx.collectionReceipt.findFirst({
+      where: { tenantId: params.tenantId },
+      orderBy: { sequenceNumber: 'desc' },
+    });
+    const nextSeq = (lastReceipt?.sequenceNumber ?? 0) + 1;
+    const receiptCode = `REC-${String(nextSeq).padStart(6, '0')}`;
+    const receipt = await tx.collectionReceipt.create({
+      data: {
+        id: generateUuidV7(params.now.getTime()),
+        tenantId: params.tenantId,
+        unitId: params.unitId,
+        sequenceNumber: nextSeq,
+        receiptCode,
+        amountCents: params.amountCents,
+        paymentProofId: params.paymentProofId,
+        ledgerEntryIds: params.ledgerEntryIds,
+        issuedAt: params.now,
+      },
+    });
+    return { receipt, receiptCode };
+  }
 
   private async recordAudit(
     tx: Prisma.TransactionClient,
@@ -122,6 +201,13 @@ export class BillingService {
     }
     return this.prisma.withTenant(ctx, async (tx) => {
       await assertUnitInTenant(tx, ctx.tenantId, input.unitId);
+      const settings = await tx.tenantSettings.findUnique({
+        where: { tenantId: ctx.tenantId },
+        select: { manualAdjustmentMaxCents: true },
+      });
+      // F1: reserved references, role, mandatory reason and cap for manual PAYMENT / ADJUSTMENT.
+      assertManualLedgerEntry(input, { role: ctx.role }, { adjustmentMaxCents: settings?.manualAdjustmentMaxCents ?? 50000 });
+      const now = new Date();
       const entry = await tx.ledgerEntry.create({
         data: {
           id: generateUuidV7(),
@@ -130,12 +216,29 @@ export class BillingService {
           type: input.type,
           amountCents: input.amountCents,
           description: input.description,
-          reference: input.reference,
+          reference: input.reference?.trim() || undefined,
           dueDate: input.dueDate ? new Date(input.dueDate) : null,
+          source: 'MANUAL',
         },
       });
-      await this.recordAudit(tx, ctx, 'LEDGER_ENTRY_CREATED', 'LedgerEntry', entry.id, null, entry);
-      return entry;
+      let receiptCode: string | null = null;
+      if (input.type === 'PAYMENT') {
+        // A manual payment is money in: it must leave a sequential receipt.
+        const issued = await this.issueReceipt(tx, {
+          tenantId: ctx.tenantId,
+          unitId: input.unitId,
+          amountCents: -input.amountCents,
+          paymentProofId: null,
+          ledgerEntryIds: [entry.id],
+          now,
+        });
+        receiptCode = issued.receiptCode;
+      }
+      await this.recordAudit(tx, ctx, 'LEDGER_ENTRY_CREATED', 'LedgerEntry', entry.id, null, {
+        ...entry,
+        ...(receiptCode ? { receiptCode } : {}),
+      });
+      return receiptCode ? { ...entry, receiptCode } : entry;
     });
   }
 
@@ -164,6 +267,7 @@ export class BillingService {
         dueDay: settings?.monthlyFeeDueDay,
         now,
       });
+      assertMonthlyFeeWindow({ billingMonth, dueDate }, tenant.timezone, now, input.dueDate !== undefined);
 
       // Serialize per (tenant, month): concurrent runs would both pass the "exists" check.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`monthly-fees:${ctx.tenantId}:${billingMonth}`}))`;
@@ -202,6 +306,100 @@ export class BillingService {
   }
 
   /**
+   * F12: audited annulment of a monthly-fee run. Posts a credit note (negative ADJUSTMENT referenced
+   * `MONTHLY_FEE_VOID:<month>:<unit>`) per fee of that month; idempotent. Re-running generation for the
+   * same month does not recreate the voided fees (their references still exist).
+   */
+  async voidMonthlyFees(ctx: TenantContext, input: { billingMonth: string; reason: string }) {
+    const reason = (input.reason ?? '').trim();
+    if (reason.length < 10) {
+      throw new DomainError('VOID_REASON_REQUIRED', 'Indica el motivo de la anulación (mínimo 10 caracteres).', 422);
+    }
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.billingMonth)) {
+      throw new DomainError('INVALID_BILLING_MONTH', 'El mes de facturación debe tener formato AAAA-MM.', 422);
+    }
+    return this.prisma.withTenant(ctx, async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`monthly-fees:${ctx.tenantId}:${input.billingMonth}`}))`;
+      const fees = await tx.ledgerEntry.findMany({
+        where: {
+          tenantId: ctx.tenantId,
+          type: 'MONTHLY_FEE',
+          reference: { startsWith: `MONTHLY_FEE:${input.billingMonth}:` },
+        },
+      });
+      let voided = 0;
+      let voidedCents = 0;
+      for (const fee of fees) {
+        const ref = monthlyFeeVoidRef(input.billingMonth, fee.unitId);
+        const exists = await tx.ledgerEntry.findFirst({
+          where: { tenantId: ctx.tenantId, unitId: fee.unitId, reference: ref },
+          select: { id: true },
+        });
+        if (exists) continue;
+        await tx.ledgerEntry.create({
+          data: {
+            id: generateUuidV7(),
+            tenantId: ctx.tenantId,
+            unitId: fee.unitId,
+            type: 'ADJUSTMENT',
+            amountCents: -fee.amountCents,
+            description: `Nota de crédito alícuota ${input.billingMonth}: ${reason}`.slice(0, 500),
+            reference: ref,
+            source: 'SYSTEM',
+          },
+        });
+        voided++;
+        voidedCents += fee.amountCents;
+      }
+      await this.recordAudit(tx, ctx, 'MONTHLY_FEES_VOIDED', 'Billing', ctx.tenantId, null, {
+        billingMonth: input.billingMonth,
+        reason,
+        voided,
+        voidedCents,
+      });
+      return { billingMonth: input.billingMonth, voided, voidedCents };
+    });
+  }
+
+  /** F12: scheduled run for buildings with `autoGenerateMonthlyFees` (idempotent per unit/month). */
+  async generateMonthlyFeesAllTenants(now: Date = new Date(), onlyTenantId?: string): Promise<number> {
+    // tenant_settings is under RLS: read each building's flag inside its own tenant context.
+    const tenants = await this.prisma.tenant.findMany({
+      where: onlyTenantId ? { id: onlyTenantId } : {},
+      select: { id: true },
+    });
+    const rows: Array<{ tenantId: string }> = [];
+    for (const t of tenants) {
+      const settings = await this.prisma.withTenant(
+        { tenantId: t.id, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' },
+        (tx) =>
+          tx.tenantSettings.findUnique({ where: { tenantId: t.id }, select: { autoGenerateMonthlyFees: true } }),
+      );
+      if (settings?.autoGenerateMonthlyFees) rows.push({ tenantId: t.id });
+    }
+    let total = 0;
+    for (const { tenantId } of rows) {
+      try {
+        const res = await this.generateMonthlyFees(
+          { tenantId, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' },
+          {},
+          now,
+        );
+        total += res.created;
+      } catch (err) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'billing.monthly_fees_failed',
+            tenantId,
+            code: err instanceof DomainError ? err.code : 'UNKNOWN',
+          }),
+        );
+      }
+    }
+    return total;
+  }
+
+  /**
    * Building balance for the last `months` months (building timezone): MONTHLY_FEE billed per billing
    * month vs PAYMENT collected per month of registration. Amounts in cents (collected is positive).
    */
@@ -220,19 +418,36 @@ export class BillingService {
         tx.ledgerEntry.findMany({
           where: {
             tenantId: ctx.tenantId,
-            type: 'MONTHLY_FEE',
-            OR: monthKeys.map((m) => ({ reference: { startsWith: `MONTHLY_FEE:${m}:` } })),
+            OR: monthKeys.flatMap((m) => [
+              { type: 'MONTHLY_FEE' as const, reference: { startsWith: `MONTHLY_FEE:${m}:` } },
+              { type: 'ADJUSTMENT' as const, reference: { startsWith: `MONTHLY_FEE_VOID:${m}:` } },
+            ]),
           },
           select: { type: true, amountCents: true, reference: true, dueDate: true, createdAt: true },
         }),
         tx.ledgerEntry.findMany({
           where: { tenantId: ctx.tenantId, type: 'PAYMENT', createdAt: { gte: from, lt: to } },
-          select: { type: true, amountCents: true, reference: true, dueDate: true, createdAt: true },
+          select: {
+            type: true,
+            amountCents: true,
+            reference: true,
+            dueDate: true,
+            createdAt: true,
+            description: true,
+            source: true,
+          },
         }),
       ]);
+      const breakdown = summarizeCollectedBreakdown(payments, monthKeys, tenant.timezone);
       return {
         timezone: tenant.timezone,
-        months: summarizeMonthlyBalance([...fees, ...payments], monthKeys, tenant.timezone),
+        months: summarizeMonthlyBalance([...fees, ...payments], monthKeys, tenant.timezone).map((row) => ({
+          ...row,
+          // F11: fees vs reservations vs manual entries.
+          collectedFeesCents: breakdown.get(row.month)?.feesCents ?? 0,
+          collectedReservationsCents: breakdown.get(row.month)?.reservationsCents ?? 0,
+          collectedManualCents: breakdown.get(row.month)?.manualCents ?? 0,
+        })),
       };
     });
   }
@@ -314,38 +529,56 @@ export class BillingService {
     });
   }
 
-  async listPaymentProofs(ctx: TenantContext, status?: 'PENDING' | 'APPROVED' | 'REJECTED') {
+  async listPaymentProofs(
+    ctx: TenantContext,
+    status?: 'PENDING' | 'APPROVED' | 'REJECTED',
+    now: Date = new Date(),
+  ) {
     return this.prisma.withTenant(ctx, async (tx) => {
       const proofs = await tx.paymentProof.findMany({
         where: { tenantId: ctx.tenantId, ...(status ? { status } : {}) },
         orderBy: { createdAt: 'desc' },
       });
       if (proofs.length === 0) return [];
-      const files = await tx.paymentProofFile.findMany({
-        where: { tenantId: ctx.tenantId, paymentProofId: { in: proofs.map((p) => p.id) } },
-        select: { paymentProofId: true, mimeType: true },
+      const [fileByProofId, settings] = await Promise.all([
+        this.proofFiles.mimeTypes(tx, ctx.tenantId, proofs.map((p) => p.id)),
+        tx.tenantSettings.findUnique({
+          where: { tenantId: ctx.tenantId },
+          select: { paymentReviewSlaMinutes: true },
+        }),
+      ]);
+      const sla = settings?.paymentReviewSlaMinutes ?? 720;
+      return proofs.map((p) => {
+        const waitingMinutes =
+          p.status === 'PENDING' ? Math.max(0, Math.floor((now.getTime() - p.createdAt.getTime()) / 60_000)) : 0;
+        return {
+          ...p,
+          hasFile: fileByProofId.has(p.id),
+          fileMimeType: fileByProofId.get(p.id) ?? null,
+          // F2: the UI hides "Aprobar" (or asks for a justification) on the actor's own proofs.
+          submittedByMe: Boolean(p.submittedBy) && p.submittedBy === ctx.actorId,
+          // F3: a duplicate only matters while the original is not rejected (approve re-checks).
+          isPossibleDuplicate: Boolean(p.duplicateOfId),
+          // F9: pending proofs waiting longer than the configured SLA.
+          overSla: p.status === 'PENDING' && waitingMinutes > sla,
+          waitingMinutes,
+        };
       });
-      const fileByProofId = new Map(files.map((f) => [f.paymentProofId, f.mimeType]));
-      return proofs.map((p) => ({
-        ...p,
-        hasFile: fileByProofId.has(p.id),
-        fileMimeType: fileByProofId.get(p.id) ?? null,
-      }));
     });
   }
 
-  async getPaymentProofFile(ctx: TenantContext, proofId: string): Promise<{ mimeType: string; dataUrl: string } | null> {
+  /** F6: raw bytes of the proof image/PDF. Every access is audited (PII: bank data of a resident). */
+  async getPaymentProofFile(
+    ctx: TenantContext,
+    proofId: string,
+  ): Promise<{ mimeType: string; content: Buffer } | null> {
     return this.prisma.withTenant(ctx, async (tx) => {
-      const file = await tx.paymentProofFile.findFirst({
-        where: { tenantId: ctx.tenantId, paymentProofId: proofId },
-        select: { mimeType: true, content: true },
-      });
+      const file = await this.proofFiles.get(tx, ctx.tenantId, proofId);
       if (!file) return null;
-      const base64 = Buffer.from(file.content).toString('base64');
-      return {
+      await this.recordAudit(tx, ctx, 'PAYMENT_PROOF_FILE_VIEWED', 'PaymentProof', proofId, null, {
         mimeType: file.mimeType,
-        dataUrl: `data:${file.mimeType};base64,${base64}`,
-      };
+      });
+      return { mimeType: file.mimeType, content: file.content };
     });
   }
 
@@ -362,10 +595,27 @@ export class BillingService {
       extractedBy?: 'HUMAN' | 'AI';
       fileBase64?: string;
       fileMimeType?: string;
+      /** F6: already-downloaded file (WhatsApp); stored in the same transaction as the proof. */
+      file?: { data: Buffer; mimeType: string };
+      /** F4: beneficiary read from the proof. */
+      recipientAccount?: string | null;
+      recipientName?: string | null;
     },
+    now: Date = new Date(),
   ) {
-    if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
-      throw new DomainError('INVALID_AMOUNT', 'El monto del comprobante debe ser mayor a 0.', 422);
+    // F5: amount, date and reference are validated here (DomainError 422), never a 500.
+    const { transferDate, reference } = validateProofFields(input, now);
+    // The file (allowed type, real signature, size) is validated before touching the database.
+    let proofBytes: Buffer | null = null;
+    let proofMime = 'image/jpeg';
+    if (input.file) {
+      proofBytes = input.file.data;
+      assertProofSize(proofBytes);
+      proofMime = assertProofFile(proofBytes, input.file.mimeType);
+    } else if (input.fileBase64) {
+      proofBytes = Buffer.from(input.fileBase64, 'base64');
+      assertProofSize(proofBytes);
+      proofMime = assertProofFile(proofBytes, input.fileMimeType ?? 'image/jpeg');
     }
     return this.prisma.withTenant(ctx, async (tx) => {
       await assertUnitInTenant(tx, ctx.tenantId, input.unitId);
@@ -375,15 +625,41 @@ export class BillingService {
           throw new DomainError('PAYMENT_PROOF_UNIT_MISMATCH', 'La reserva no pertenece a esa unidad.', 409);
         }
       }
-      const transferDate = new Date(input.transferDate);
-      const duplicate = await tx.paymentProof.findFirst({
+      const tenant = await tx.tenant.findUnique({
+        where: { id: ctx.tenantId },
+        select: { timezone: true, bankAccounts: true },
+      });
+      const timeZone = tenant?.timezone ?? 'America/Guayaquil';
+
+      // F3: same normalized reference + amount + building day, ignoring rejected proofs.
+      const DAY = 86_400_000;
+      const candidates = await tx.paymentProof.findMany({
         where: {
           tenantId: ctx.tenantId,
-          reference: input.reference.trim(),
           amountCents: input.amountCents,
-          transferDate,
+          status: { not: 'REJECTED' },
+          transferDate: { gte: new Date(transferDate.getTime() - 2 * DAY), lte: new Date(transferDate.getTime() + 2 * DAY) },
         },
+        orderBy: { createdAt: 'asc' },
+        take: 100,
+        select: { id: true, reference: true, amountCents: true, transferDate: true },
       });
+      const duplicate = candidates.find((c) =>
+        isSameTransfer(c, { reference, amountCents: input.amountCents, transferDate }, timeZone),
+      );
+
+      // F4: beneficiary vs the building's configured bank accounts (flag for review, never auto-reject).
+      const reviewFlags: string[] = [];
+      if (duplicate) reviewFlags.push('POSSIBLE_DUPLICATE');
+      const readRecipient = Boolean(input.recipientAccount || input.recipientName);
+      if (readRecipient || input.extractedBy === 'AI') {
+        const check = checkRecipient(tenant?.bankAccounts, {
+          recipientAccount: input.recipientAccount,
+          recipientName: input.recipientName,
+        });
+        if (check === 'MISMATCH') reviewFlags.push('RECIPIENT_MISMATCH');
+        else if (check === 'UNVERIFIED') reviewFlags.push('RECIPIENT_UNVERIFIED');
+      }
 
       const proof = await tx.paymentProof.create({
         data: {
@@ -395,29 +671,24 @@ export class BillingService {
           bank: input.bank.trim(),
           amountCents: input.amountCents,
           transferDate,
-          reference: input.reference.trim(),
+          reference,
           extractedBy: input.extractedBy ?? 'HUMAN',
           status: 'PENDING',
+          submittedBy: ctx.actorId,
+          duplicateOfId: duplicate?.id ?? null,
+          reviewFlags,
         },
       });
 
-      if (input.fileBase64) {
-        const mime = (input.fileMimeType ?? 'image/jpeg').trim().toLowerCase();
-        if (!mime.startsWith('image/') && mime !== 'application/pdf') {
-          throw new DomainError('INVALID_PROOF_FILE_TYPE', 'Solo se admiten imágenes o PDF como comprobante.', 422);
-        }
-        const bytes = Buffer.from(input.fileBase64, 'base64');
-        if (bytes.length > 0 && bytes.length <= 6 * 1024 * 1024) {
-          await tx.paymentProofFile.create({
-            data: {
-              id: generateUuidV7(),
-              tenantId: ctx.tenantId,
-              paymentProofId: proof.id,
-              mimeType: mime,
-              content: bytes,
-            },
-          });
-        }
+      // F6: proof and file are one unit of work; a file that cannot be stored aborts everything.
+      if (proofBytes) {
+        await this.proofFiles.put(tx, {
+          id: generateUuidV7(),
+          tenantId: ctx.tenantId,
+          proofId: proof.id,
+          mimeType: proofMime,
+          content: Buffer.from(proofBytes),
+        });
       }
 
       if (input.reservationId) {
@@ -435,21 +706,28 @@ export class BillingService {
         amountCents: proof.amountCents,
         reference: proof.reference,
         possibleDuplicate: Boolean(duplicate),
+        duplicateOfId: duplicate?.id ?? null,
+        reviewFlags,
       });
 
-      return { proof, possibleDuplicate: Boolean(duplicate) };
+      return { proof, possibleDuplicate: Boolean(duplicate), reviewFlags };
     });
   }
 
   /**
    * Accountant approves a payment proof:
-   * 1) Marks proof APPROVED
+   * 1) Marks proof APPROVED (F2 no self-approval, F3 duplicate confirmation)
    * 2) Inserts LedgerEntry(PAYMENT)
    * 3) Emits sequential CollectionReceipt per tenant
-   * 4) Confirms linked reservation (IN_REVIEW -> CONFIRMED)
+   * 4) Confirms linked reservation (IN_REVIEW -> CONFIRMED); an expired/cancelled reservation is flagged (F10)
    */
-  async approvePaymentProof(ctx: TenantContext, proofId: string, now: Date = new Date()) {
-    return this.prisma.withTenant(ctx, async (tx) => {
+  async approvePaymentProof(
+    ctx: TenantContext,
+    proofId: string,
+    now: Date = new Date(),
+    options: ApproveProofOptions = {},
+  ) {
+    const result = await this.prisma.withTenant(ctx, async (tx) => {
       const proof = await tx.paymentProof.findFirst({
         where: { id: proofId, tenantId: ctx.tenantId },
       });
@@ -460,10 +738,46 @@ export class BillingService {
         throw new DomainError('PAYMENT_PROOF_ALREADY_REVIEWED', 'Este comprobante ya fue revisado.', 409);
       }
 
+      // F2: separation of duties. Only a SUPERADMIN with an audited reason can approve their own proof.
+      let selfApprovalReason: string | null = null;
+      if (proof.submittedBy && proof.submittedBy === ctx.actorId) {
+        const reason = options.overrideReason?.trim() ?? '';
+        if (ctx.role !== 'SUPERADMIN') {
+          throw new DomainError(
+            'SELF_APPROVAL_FORBIDDEN',
+            'No puedes aprobar un comprobante que tú registraste. Pide a otra persona que lo revise.',
+            403,
+          );
+        }
+        if (reason.length < 10) {
+          throw new DomainError(
+            'SELF_APPROVAL_REASON_REQUIRED',
+            'Para aprobar tu propio comprobante indica el motivo (mínimo 10 caracteres).',
+            403,
+          );
+        }
+        selfApprovalReason = reason;
+      }
+
+      // F3: a possible duplicate needs an explicit confirmation (unless the original was rejected).
+      if (proof.duplicateOfId && !options.confirmDuplicate) {
+        const original = await tx.paymentProof.findFirst({
+          where: { id: proof.duplicateOfId, tenantId: ctx.tenantId },
+          select: { status: true },
+        });
+        if (original && original.status !== 'REJECTED') {
+          throw new DomainError(
+            'PAYMENT_PROOF_POSSIBLE_DUPLICATE',
+            'Este comprobante parece duplicado de otro ya registrado. Confirma explícitamente para aprobarlo.',
+            409,
+          );
+        }
+      }
+
       const linkedReservation = proof.reservationId
         ? await tx.reservation.findFirst({
             where: { id: proof.reservationId, tenantId: ctx.tenantId },
-            select: { id: true, unitId: true, totalCents: true, charges: true },
+            select: { id: true, unitId: true, totalCents: true, charges: true, status: true },
           })
         : null;
       if (proof.reservationId && !linkedReservation) {
@@ -476,11 +790,21 @@ export class BillingService {
           409,
         );
       }
+      // F10: money for a reservation that no longer exists as such is recorded, never lost, and flagged.
+      const anomaly =
+        linkedReservation && INACTIVE_RESERVATION_STATUSES.includes(linkedReservation.status)
+          ? `RESERVATION_${linkedReservation.status}`
+          : null;
 
       // Atomic PENDING -> APPROVED: two accountants approving at once cannot both succeed.
       const transition = await tx.paymentProof.updateMany({
         where: { id: proof.id, tenantId: ctx.tenantId, status: 'PENDING' },
-        data: { status: 'APPROVED', reviewedBy: ctx.actorId, reviewedAt: now },
+        data: {
+          status: 'APPROVED',
+          reviewedBy: ctx.actorId,
+          reviewedAt: now,
+          ...(anomaly ? { paymentAnomaly: anomaly } : {}),
+        },
       });
       if (transition.count !== 1) {
         throw new DomainError('PAYMENT_PROOF_ALREADY_REVIEWED', 'Este comprobante ya fue revisado.', 409);
@@ -498,33 +822,21 @@ export class BillingService {
           // Reservation payments are tagged so they net against that reservation's charges
           // and never silently cover monthly fees (R04).
           reference: linkedReservation ? reservationLedgerRef(linkedReservation.id) : proof.reference,
+          source: 'PROOF',
         },
       });
 
       // Sequential receipt number per tenant (serialized per tenant within this transaction)
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'receipt:' + ctx.tenantId}))`;
-      const lastReceipt = await tx.collectionReceipt.findFirst({
-        where: { tenantId: ctx.tenantId },
-        orderBy: { sequenceNumber: 'desc' },
-      });
-      const nextSeq = (lastReceipt?.sequenceNumber ?? 0) + 1;
-      const receiptCode = `REC-${String(nextSeq).padStart(6, '0')}`;
-
-      const receipt = await tx.collectionReceipt.create({
-        data: {
-          id: generateUuidV7(now.getTime()),
-          tenantId: ctx.tenantId,
-          unitId: proof.unitId,
-          sequenceNumber: nextSeq,
-          receiptCode,
-          amountCents: proof.amountCents,
-          paymentProofId: proof.id,
-          ledgerEntryIds: [paymentEntry.id],
-          issuedAt: now,
-        },
+      const { receipt, receiptCode } = await this.issueReceipt(tx, {
+        tenantId: ctx.tenantId,
+        unitId: proof.unitId,
+        amountCents: proof.amountCents,
+        paymentProofId: proof.id,
+        ledgerEntryIds: [paymentEntry.id],
+        now,
       });
 
-      if (linkedReservation) {
+      if (linkedReservation && !anomaly) {
         await ensureCleaningCharge(tx, {
           tenantId: ctx.tenantId,
           unitId: proof.unitId,
@@ -544,7 +856,7 @@ export class BillingService {
       // Only confirm the reservation once approved payments cover its total.
       let reservationConfirmed = false;
       let outstandingCents = 0;
-      if (linkedReservation) {
+      if (linkedReservation && !anomaly) {
         const paid = await tx.paymentProof.aggregate({
           where: { tenantId: ctx.tenantId, reservationId: linkedReservation.id, status: 'APPROVED' },
           _sum: { amountCents: true },
@@ -553,7 +865,7 @@ export class BillingService {
         const upfrontCents = upfrontCentsFromCharges(linkedReservation.charges, linkedReservation.totalCents);
         outstandingCents = Math.max(0, upfrontCents - (paid._sum.amountCents ?? 0));
       }
-      if (linkedReservation && outstandingCents === 0) {
+      if (linkedReservation && !anomaly && outstandingCents === 0) {
         const resUpdate = await tx.reservation.updateMany({
           where: {
             id: linkedReservation.id,
@@ -581,11 +893,55 @@ export class BillingService {
           reservationId: proof.reservationId,
           reservationConfirmed,
           outstandingCents,
+          reviewFlags: proof.reviewFlags,
+          duplicateConfirmed: Boolean(proof.duplicateOfId && options.confirmDuplicate),
+          ...(selfApprovalReason ? { selfApproval: true, selfApprovalReason } : {}),
+          ...(anomaly ? { anomaly } : {}),
         },
       );
+      if (anomaly) {
+        // F10: dedicated audit row so the accountant can find money that landed on a dead reservation.
+        await this.recordAudit(
+          tx,
+          ctx,
+          'PAYMENT_ON_INACTIVE_RESERVATION',
+          'PaymentProof',
+          proof.id,
+          null,
+          { anomaly, reservationId: proof.reservationId, amountCents: proof.amountCents, receiptCode },
+        );
+      }
 
-      return { proof: updatedProof, paymentEntry, receipt, reservationConfirmed, outstandingCents };
+      return {
+        proof: updatedProof,
+        paymentEntry,
+        receipt,
+        reservationConfirmed,
+        outstandingCents,
+        anomaly,
+      };
     });
+
+    if (result.anomaly) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'billing.payment_on_inactive_reservation',
+          tenantId: ctx.tenantId,
+          proofId: proofId,
+          anomaly: result.anomaly,
+        }),
+      );
+    }
+    // F8: tell the resident (after commit, best effort).
+    await this.notifyResident({
+      tenantId: ctx.tenantId,
+      proofId,
+      kind: 'APPROVED',
+      reservationConfirmed: result.reservationConfirmed,
+      outstandingCents: result.outstandingCents,
+      anomaly: result.anomaly,
+    });
+    return result;
   }
 
   async rejectPaymentProof(
@@ -597,7 +953,7 @@ export class BillingService {
     if (!reason.trim()) {
       throw new DomainError('REJECTION_REASON_REQUIRED', 'Debes indicar el motivo del rechazo.', 422);
     }
-    return this.prisma.withTenant(ctx, async (tx) => {
+    const updated = await this.prisma.withTenant(ctx, async (tx) => {
       const proof = await tx.paymentProof.findFirst({
         where: { id: proofId, tenantId: ctx.tenantId },
       });
@@ -624,11 +980,31 @@ export class BillingService {
       }
       const updated = await tx.paymentProof.findUniqueOrThrow({ where: { id: proof.id } });
 
+      let reservationReverted = false;
+      let holdExpiresAt: Date | null = null;
       if (proof.reservationId) {
-        await tx.reservation.updateMany({
-          where: { id: proof.reservationId, tenantId: ctx.tenantId, status: 'IN_REVIEW' },
-          data: { status: 'PENDING_PAYMENT' },
+        // F8: back to PENDING_PAYMENT only when no other proof is waiting for review, and with a
+        // fresh hold window so the resident can pay again before the slot is released.
+        const stillPending = await tx.paymentProof.count({
+          where: {
+            tenantId: ctx.tenantId,
+            reservationId: proof.reservationId,
+            status: 'PENDING',
+            id: { not: proof.id },
+          },
         });
+        if (stillPending === 0) {
+          const settings = await tx.tenantSettings.findUnique({
+            where: { tenantId: ctx.tenantId },
+            select: { paymentProofDeadlineMinutes: true },
+          });
+          holdExpiresAt = new Date(now.getTime() + (settings?.paymentProofDeadlineMinutes ?? 60) * 60_000);
+          const res = await tx.reservation.updateMany({
+            where: { id: proof.reservationId, tenantId: ctx.tenantId, status: 'IN_REVIEW' },
+            data: { status: 'PENDING_PAYMENT', holdExpiresAt },
+          });
+          reservationReverted = res.count > 0;
+        }
       }
 
       await this.recordAudit(
@@ -638,10 +1014,127 @@ export class BillingService {
         'PaymentProof',
         proof.id,
         { status: proof.status },
-        { status: 'REJECTED', reason: reason.trim() },
+        {
+          status: 'REJECTED',
+          reason: reason.trim(),
+          reservationReverted,
+          holdExpiresAt: holdExpiresAt?.toISOString() ?? null,
+        },
       );
 
       return updated;
     });
+    await this.notifyResident({ tenantId: ctx.tenantId, proofId, kind: 'REJECTED' });
+    return updated;
+  }
+
+  /**
+   * F9: staff alert for proofs pending longer than `paymentReviewSlaMinutes` (one audit row per proof)
+   * and, when `paymentReviewExpiryMinutes` is set, release of IN_REVIEW reservations that nobody reviewed.
+   * Returns `{ alerts, expired }`.
+   */
+  async sweepPaymentReviewSla(
+    now: Date = new Date(),
+    onlyTenantId?: string,
+  ): Promise<{ alerts: number; expired: number }> {
+    const tenants = await this.prisma.tenant.findMany({
+      where: onlyTenantId ? { id: onlyTenantId } : {},
+      select: { id: true },
+    });
+    let alerts = 0;
+    let expired = 0;
+    for (const t of tenants) {
+      const ctx: TenantContext = { tenantId: t.id, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' };
+      const res = await this.prisma.withTenant(ctx, async (tx) => {
+        const settings = await tx.tenantSettings.findUnique({
+          where: { tenantId: t.id },
+          select: { paymentReviewSlaMinutes: true, paymentReviewExpiryMinutes: true },
+        });
+        if (!settings) return { alerts: 0, expired: 0 };
+        const slaCutoff = new Date(now.getTime() - settings.paymentReviewSlaMinutes * 60_000);
+        const late = await tx.paymentProof.findMany({
+          where: { tenantId: t.id, status: 'PENDING', createdAt: { lte: slaCutoff } },
+          select: { id: true, createdAt: true },
+        });
+        let newAlerts = 0;
+        if (late.length > 0) {
+          const already = await tx.auditLog.findMany({
+            where: {
+              tenantId: t.id,
+              action: 'PAYMENT_REVIEW_SLA_BREACHED',
+              entityId: { in: late.map((p) => p.id) },
+            },
+            select: { entityId: true },
+          });
+          const seen = new Set(already.map((a) => a.entityId));
+          for (const p of late) {
+            if (seen.has(p.id)) continue;
+            await this.recordAudit(tx, ctx, 'PAYMENT_REVIEW_SLA_BREACHED', 'PaymentProof', p.id, null, {
+              slaMinutes: settings.paymentReviewSlaMinutes,
+              waitingMinutes: Math.floor((now.getTime() - p.createdAt.getTime()) / 60_000),
+            });
+            newAlerts++;
+          }
+        }
+
+        let newExpired = 0;
+        if (settings.paymentReviewExpiryMinutes) {
+          const expiryCutoff = new Date(now.getTime() - settings.paymentReviewExpiryMinutes * 60_000);
+          // Reservations whose pending proofs are all older than the cutoff.
+          const pending = await tx.paymentProof.findMany({
+            where: { tenantId: t.id, status: 'PENDING', reservationId: { not: null } },
+            select: { reservationId: true, createdAt: true },
+          });
+          const newest = new Map<string, number>();
+          for (const p of pending) {
+            const id = p.reservationId!;
+            newest.set(id, Math.max(newest.get(id) ?? 0, p.createdAt.getTime()));
+          }
+          const staleIds = [...newest].filter(([, ts]) => ts <= expiryCutoff.getTime()).map(([id]) => id);
+          const stale =
+            staleIds.length === 0
+              ? []
+              : await tx.reservation.findMany({
+                  where: { tenantId: t.id, status: 'IN_REVIEW', id: { in: staleIds } },
+                  select: { id: true, unitId: true },
+                });
+          for (const r of stale) {
+            const upd = await tx.reservation.updateMany({
+              where: { id: r.id, tenantId: t.id, status: 'IN_REVIEW' },
+              data: { status: 'EXPIRED', holdExpiresAt: null },
+            });
+            if (upd.count === 0) continue;
+            if (r.unitId) {
+              await syncExtraGuestCharge(tx, {
+                tenantId: t.id,
+                unitId: r.unitId,
+                reservationId: r.id,
+                targetCents: 0,
+                now,
+              });
+            }
+            await this.recordAudit(
+              tx,
+              ctx,
+              'RESERVATION_EXPIRED',
+              'Reservation',
+              r.id,
+              { status: 'IN_REVIEW' },
+              { status: 'EXPIRED', reason: 'PAYMENT_REVIEW_EXPIRED' },
+            );
+            newExpired++;
+          }
+        }
+        return { alerts: newAlerts, expired: newExpired };
+      });
+      alerts += res.alerts;
+      expired += res.expired;
+      if (res.alerts > 0 || res.expired > 0) {
+        this.logger.warn(
+          JSON.stringify({ event: 'billing.review_sla', tenantId: t.id, alerts: res.alerts, expired: res.expired }),
+        );
+      }
+    }
+    return { alerts, expired };
   }
 }

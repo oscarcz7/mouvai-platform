@@ -38,6 +38,14 @@ export interface GatewayConfig {
   employeePrefix: string;
   timezone?: string;
   allowlist: AllowlistEntry[];
+  /** G6: leer eventos de acceso de los lectores y enviarlos a la API (default true en loadConfig). */
+  eventsEnabled?: boolean;
+  /** Intervalo de lectura de eventos (ms). */
+  eventsPollMs?: number;
+  /** Archivo de estado (cursores + cola local). Sin valor = solo memoria. */
+  stateFile?: string;
+  /** Solo modo fake: archivo JSONL con escaneos simulados (GATEWAY_FAKE_SCAN_FILE). */
+  fakeScanFile?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -454,5 +462,15 @@ export function loadConfig(
     employeePrefix,
     timezone,
     allowlist,
+    eventsEnabled: parseBool(env['GATEWAY_EVENTS_ENABLED'], 'GATEWAY_EVENTS_ENABLED', true),
+    eventsPollMs: parseIntEnv(
+      env['GATEWAY_EVENTS_POLL_MS'],
+      'GATEWAY_EVENTS_POLL_MS',
+      5000,
+      1000,
+      3_600_000,
+    ),
+    stateFile: env['GATEWAY_STATE_FILE']?.trim() || 'gateway-state.json',
+    ...(env['GATEWAY_FAKE_SCAN_FILE']?.trim() ? { fakeScanFile: env['GATEWAY_FAKE_SCAN_FILE']!.trim() } : {}),
   };
 }

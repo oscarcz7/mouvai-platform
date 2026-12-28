@@ -11,8 +11,8 @@ interface PublicVisitPassData {
   tenantLogoUrl?: string | null;
   timezone: string;
   unitNumber: string | null;
-  visitorName: string;
-  nationalId: string;
+  visitorName: string | null;
+  nationalId: string | null;
   plate: string | null;
   needsParking: boolean;
   parkingSpot: number | null;
@@ -20,8 +20,9 @@ interface PublicVisitPassData {
   validUntil: string;
   checkInAt: string | null;
   checkOutAt: string | null;
-  status: 'PENDING' | 'CHECKED_IN' | 'CHECKED_OUT' | 'EXPIRED';
+  status: 'PENDING' | 'TOO_EARLY' | 'CHECKED_IN' | 'CHECKED_OUT' | 'EXPIRED' | 'CANCELLED';
   isExpired: boolean;
+  isCancelled?: boolean;
   qrDataUrl: string | null;
 }
 
@@ -34,6 +35,18 @@ const STATUS_BANNER: Record<
     bg: '#e8f5ee',
     color: '#1f7a53',
     hint: 'Muestra este código QR en garita para registrar tu ingreso.',
+  },
+  TOO_EARLY: {
+    label: 'Pase aún no vigente',
+    bg: '#fef3c7',
+    color: '#92400e',
+    hint: 'Tu pase es válido desde poco antes de la hora prevista. Presenta este QR a tu llegada.',
+  },
+  CANCELLED: {
+    label: 'Visita cancelada',
+    bg: '#fee2e2',
+    color: '#991b1b',
+    hint: 'Esta visita fue cancelada. Solicita al residente un nuevo registro.',
   },
   CHECKED_IN: {
     label: 'Ingreso registrado',
@@ -182,7 +195,7 @@ export default function PublicVisitPassPage() {
               <QrCode size={14} /> PASE DIGITAL DE VISITA
             </div>
             <h1 style={{ fontSize: '22px', fontWeight: 700, margin: '6px 0 2px' }}>
-              {pass.visitorName}
+              {pass.visitorName ?? 'Pase de visita'}
             </h1>
             <div style={{ fontSize: '13px', color: '#e5ddd4' }}>
               {pass.tenantName}
@@ -224,12 +237,14 @@ export default function PublicVisitPassPage() {
             <CheckCircle2 size={14} /> {statusInfo.label}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <User size={16} color="#64748b" />
-            <span>
-              Documento: <strong style={{ fontFamily: 'monospace' }}>{pass.nationalId}</strong>
-            </span>
-          </div>
+          {pass.nationalId && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <User size={16} color="#64748b" />
+              <span>
+                Documento: <strong style={{ fontFamily: 'monospace' }}>{pass.nationalId}</strong>
+              </span>
+            </div>
+          )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <CalendarDays size={16} color="#64748b" />

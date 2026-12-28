@@ -7,10 +7,19 @@ import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 import { DomainErrorFilter } from './common/filters/domain-error.filter.js';
 import { JsonLogger } from './common/logging/json-logger.service.js';
-import { createRateLimitMiddleware } from './common/security/rate-limit.js';
+import {
+  createRateLimitMiddleware,
+  DEFAULT_RATE_LIMIT_RULES,
+  MemoryRateLimitStore,
+  PostgresRateLimitStore,
+} from './common/security/rate-limit.js';
+import { PrismaService } from './common/prisma/prisma.service.js';
+import { bodyLimitMiddleware } from './common/security/body-limit.js';
+import { assertRequiredSecrets } from './common/security/secrets.js';
 import { securityHeadersMiddleware } from './common/security/security-headers.js';
 
 async function bootstrap(): Promise<void> {
+  assertRequiredSecrets();
   if (process.env['SENTRY_DSN']) {
     Sentry.init({
       dsn: process.env['SENTRY_DSN'],
@@ -20,6 +29,8 @@ async function bootstrap(): Promise<void> {
 
   const logger = new JsonLogger();
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger, rawBody: true });
+  // El límite pequeño por ruta se aplica antes del parser; solo las cargas de archivos llegan a 16 MB.
+  app.use(bodyLimitMiddleware());
   app.useBodyParser('json', { limit: '16mb' });
   app.useBodyParser('urlencoded', { limit: '16mb', extended: true });
   // Behind Cloud Run's front end: trust N proxy hops so req.ip is the real client IP
@@ -31,7 +42,15 @@ async function bootstrap(): Promise<void> {
     express.set('trust proxy', trustHops);
   }
   app.use(securityHeadersMiddleware(process.env['NODE_ENV'] === 'production'));
-  app.use(createRateLimitMiddleware());
+  const sharedStore =
+    process.env['RATE_LIMIT_STORE'] === 'postgres' ||
+    (process.env['NODE_ENV'] === 'production' && process.env['RATE_LIMIT_STORE'] !== 'memory');
+  app.use(
+    createRateLimitMiddleware(
+      DEFAULT_RATE_LIMIT_RULES,
+      sharedStore ? new PostgresRateLimitStore(app.get(PrismaService)) : new MemoryRateLimitStore(),
+    ),
+  );
   app.use(cookieParser());
   const corsOrigins = (process.env['WEB_URL'] ?? 'http://localhost:3000')
     .split(',')

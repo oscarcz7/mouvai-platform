@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 
@@ -80,6 +80,8 @@ export function invalidateTenantConversationContext(tenantId: string): void {
  */
 @Injectable()
 export class ConversationContextService {
+  private readonly logger = new Logger(ConversationContextService.name);
+
   private readonly cache = new Map<string, CachedStaticContext>();
 
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {
@@ -170,7 +172,8 @@ export class ConversationContextService {
       }
 
       return lines.join('\n');
-    } catch {
+    } catch (err) {
+      this.logger.warn(JSON.stringify({ event: 'wa.context_failed', error: err instanceof Error ? err.name : 'unknown' }));
       return '';
     }
   }

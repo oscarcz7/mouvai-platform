@@ -13,8 +13,10 @@ import { InboundReplyService } from './inbound-reply.service.js';
 import { InboundService } from './inbound.service.js';
 import { ManualSearchService } from './manual-search.service.js';
 import { MessagingController } from './messaging.controller.js';
+import { PaymentProofNotifier } from './payment-proof-notifier.service.js';
 import { createPaymentProofExtractor, PAYMENT_PROOF_EXTRACTOR } from './payment-proof-extractor.js';
 import { PendingBookingStore } from './reservation-tools.js';
+import { WaPolicyService } from './wa-policy.service.js';
 import { WHATSAPP_SENDER, WhatsAppClient } from './whatsapp-client.js';
 
 @Module({
@@ -23,14 +25,16 @@ import { WHATSAPP_SENDER, WhatsAppClient } from './whatsapp-client.js';
   providers: [
     InboundService,
     InboundReplyService,
+    PaymentProofNotifier,
     PendingBookingStore,
     ConversationContextService,
     ConversationStateService,
     ManualSearchService,
+    WaPolicyService,
     { provide: PAYMENT_PROOF_EXTRACTOR, useFactory: () => createPaymentProofExtractor(process.env) },
     { provide: CONVERSATION_AGENT, useFactory: () => createConversationAgent(process.env) },
     { provide: WHATSAPP_SENDER, useFactory: () => new WhatsAppClient(process.env['WA_ACCESS_TOKEN']) },
   ],
-  exports: [InboundService, InboundReplyService, ManualSearchService],
+  exports: [InboundService, InboundReplyService, ManualSearchService, WaPolicyService],
 })
 export class MessagingModule {}

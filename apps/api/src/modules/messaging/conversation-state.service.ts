@@ -1,8 +1,9 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
+import { WhatsAppWindowClosedError, type WaPolicyService } from './wa-policy.service.js';
 
 const DEFAULT_PENDING_TTL_MS = 15 * 60_000;
 const DEFAULT_HANDOFF_MS = 2 * 60 * 60_000; // 2 hours pause when staff takes over
@@ -15,11 +16,12 @@ export interface PendingActionRecord {
 
 /**
  * Persistent per-resident WhatsApp state (pending confirmation actions & human handoff pause).
- * Backed by PostgreSQL (`wa_conversation_states`, RLS-scoped) with an in-memory fallback for
- * unit tests that mock Prisma without the state table.
+ * Backed by PostgreSQL (`wa_conversation_states`, RLS-scoped). The in-memory map exists only for
+ * unit tests whose fake Prisma has no state table; real database errors always propagate (WS5/W8).
  */
 @Injectable()
 export class ConversationStateService {
+  private readonly logger = new Logger(ConversationStateService.name);
   private readonly memoryPending = new Map<string, { action: PendingActionRecord; expiresAt: number }>();
   private readonly memoryHandoff = new Map<string, number>();
 
@@ -33,6 +35,11 @@ export class ConversationStateService {
     return { tenantId, actorType: 'PERSON', actorId: 'whatsapp', channel: 'WHATSAPP' };
   }
 
+  /**
+   * W8: the table is the source of truth. The in-memory map is used ONLY when the Prisma client has no
+   * `waConversationState` delegate or no transaction runs (isolated unit tests with a hand-made fake). A database error is
+   * never swallowed: it propagates so the caller fails loudly instead of silently losing state.
+   */
   async setPending(
     tenantId: string,
     waId: string,
@@ -41,49 +48,43 @@ export class ConversationStateService {
     now: Date = new Date(),
   ): Promise<void> {
     const expiresAt = new Date(now.getTime() + ttlMs);
-    this.memoryPending.set(this.key(tenantId, waId), { action, expiresAt: expiresAt.getTime() });
-    try {
-      await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
-        if (!tx.waConversationState?.upsert) return;
-        await tx.waConversationState.upsert({
-          where: { tenantId_waId: { tenantId, waId } },
-          create: {
-            id: generateUuidV7(now.getTime()),
-            tenantId,
-            waId,
-            pendingAction: action as unknown as Prisma.InputJsonValue,
-            pendingExpiresAt: expiresAt,
-          },
-          update: {
-            pendingAction: action as unknown as Prisma.InputJsonValue,
-            pendingExpiresAt: expiresAt,
-          },
-        });
+    let persisted = false;
+    await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
+      if (!tx.waConversationState?.upsert) return;
+      persisted = true;
+      await tx.waConversationState.upsert({
+        where: { tenantId_waId: { tenantId, waId } },
+        create: {
+          id: generateUuidV7(now.getTime()),
+          tenantId,
+          waId,
+          pendingAction: action as unknown as Prisma.InputJsonValue,
+          pendingExpiresAt: expiresAt,
+        },
+        update: {
+          pendingAction: action as unknown as Prisma.InputJsonValue,
+          pendingExpiresAt: expiresAt,
+        },
       });
-    } catch {
-      // Fallback already persisted in memory for isolated unit tests.
-    }
+    });
+    if (!persisted) this.memoryPending.set(this.key(tenantId, waId), { action, expiresAt: expiresAt.getTime() });
   }
 
   async getPending(tenantId: string, waId: string, now: Date = new Date()): Promise<PendingActionRecord | null> {
-    try {
-      const row = await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
-        if (!tx.waConversationState?.findUnique) return undefined;
-        return tx.waConversationState.findUnique({
-          where: { tenantId_waId: { tenantId, waId } },
-          select: { pendingAction: true, pendingExpiresAt: true },
-        });
+    const row = await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
+      if (!tx.waConversationState?.findUnique) return undefined;
+      return tx.waConversationState.findUnique({
+        where: { tenantId_waId: { tenantId, waId } },
+        select: { pendingAction: true, pendingExpiresAt: true },
       });
-      if (row !== undefined) {
-        if (!row?.pendingAction) return null;
-        if (row.pendingExpiresAt && row.pendingExpiresAt.getTime() <= now.getTime()) {
-          await this.clearPending(tenantId, waId);
-          return null;
-        }
-        return row.pendingAction as unknown as PendingActionRecord;
+    });
+    if (row !== undefined) {
+      if (!row?.pendingAction) return null;
+      if (row.pendingExpiresAt && row.pendingExpiresAt.getTime() <= now.getTime()) {
+        await this.clearPending(tenantId, waId);
+        return null;
       }
-    } catch {
-      // Fall through to memory store.
+      return row.pendingAction as unknown as PendingActionRecord;
     }
 
     const mem = this.memoryPending.get(this.key(tenantId, waId));
@@ -97,55 +98,74 @@ export class ConversationStateService {
 
   async clearPending(tenantId: string, waId: string): Promise<void> {
     this.memoryPending.delete(this.key(tenantId, waId));
-    try {
-      await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
-        if (!tx.waConversationState?.updateMany) return;
-        await tx.waConversationState.updateMany({
-          where: { tenantId, waId },
-          data: { pendingAction: Prisma.JsonNull, pendingExpiresAt: null },
-        });
+    await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
+      if (!tx.waConversationState?.updateMany) return;
+      await tx.waConversationState.updateMany({
+        where: { tenantId, waId },
+        data: { pendingAction: Prisma.JsonNull, pendingExpiresAt: null },
       });
-    } catch {
-      // Ignored in isolated unit tests.
-    }
+    });
   }
 
   async setHandoff(tenantId: string, waId: string, durationMs: number = DEFAULT_HANDOFF_MS, now: Date = new Date()): Promise<void> {
     const until = new Date(now.getTime() + durationMs);
-    this.memoryHandoff.set(this.key(tenantId, waId), until.getTime());
-    try {
-      await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
-        if (!tx.waConversationState?.upsert) return;
-        await tx.waConversationState.upsert({
-          where: { tenantId_waId: { tenantId, waId } },
-          create: {
-            id: generateUuidV7(now.getTime()),
-            tenantId,
-            waId,
-            handoffUntil: until,
-          },
-          update: { handoffUntil: until },
-        });
+    let persisted = false;
+    await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
+      if (!tx.waConversationState?.upsert) return;
+      persisted = true;
+      await tx.waConversationState.upsert({
+        where: { tenantId_waId: { tenantId, waId } },
+        create: {
+          id: generateUuidV7(now.getTime()),
+          tenantId,
+          waId,
+          handoffUntil: until,
+        },
+        update: { handoffUntil: until },
       });
-    } catch {
-      // Ignored in isolated unit tests.
-    }
+    });
+    if (!persisted) this.memoryHandoff.set(this.key(tenantId, waId), until.getTime());
+  }
+
+  /** W6: starts a handoff and leaves an audit row (the resident's number is reduced to its last 4 digits). */
+  async startHandoff(
+    tenantId: string,
+    waId: string,
+    opts: { minutes: number; reason: string; actorId?: string },
+    now: Date = new Date(),
+  ): Promise<{ until: Date }> {
+    const until = new Date(now.getTime() + opts.minutes * 60_000);
+    await this.setHandoff(tenantId, waId, opts.minutes * 60_000, now);
+    const ctx = this.ctx(tenantId);
+    await this.prisma.withTenant(ctx, async (tx) => {
+      if (!tx.auditLog?.create) return;
+      await tx.auditLog.create({
+        data: {
+          id: generateUuidV7(now.getTime()),
+          tenantId,
+          actorType: 'PERSON',
+          actorId: opts.actorId ?? 'whatsapp',
+          action: 'WA_HANDOFF_STARTED',
+          entity: 'WaConversationState',
+          entityId: generateUuidV7(now.getTime()),
+          channel: 'WHATSAPP',
+          after: { waIdSuffix: waId.slice(-4), minutes: opts.minutes, reason: opts.reason.slice(0, 200) },
+        },
+      });
+    });
+    return { until };
   }
 
   async isHandedOff(tenantId: string, waId: string, now: Date = new Date()): Promise<boolean> {
-    try {
-      const row = await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
-        if (!tx.waConversationState?.findUnique) return undefined;
-        return tx.waConversationState.findUnique({
-          where: { tenantId_waId: { tenantId, waId } },
-          select: { handoffUntil: true },
-        });
+    const row = await this.prisma.withTenant(this.ctx(tenantId), async (tx) => {
+      if (!tx.waConversationState?.findUnique) return undefined;
+      return tx.waConversationState.findUnique({
+        where: { tenantId_waId: { tenantId, waId } },
+        select: { handoffUntil: true },
       });
-      if (row !== undefined) {
-        return Boolean(row?.handoffUntil && row.handoffUntil.getTime() > now.getTime());
-      }
-    } catch {
-      // Fall through to memory store.
+    });
+    if (row !== undefined) {
+      return Boolean(row?.handoffUntil && row.handoffUntil.getTime() > now.getTime());
     }
     const until = this.memoryHandoff.get(this.key(tenantId, waId));
     return Boolean(until && until > now.getTime());
@@ -177,8 +197,15 @@ export class ConversationStateService {
     });
   }
 
-  /** Spec 013: Clears human-handoff pause so the WhatsApp bot resumes responding immediately. */
-  async clearHandoff(ctx: TenantContext, waId: string): Promise<{ resumed: boolean }> {
+  /**
+   * Spec 013 / W6: clears the human-handoff pause so the bot resumes immediately, and tells the resident
+   * (best effort, inside the 24h window or via template) that the assistant is back.
+   */
+  async clearHandoff(
+    ctx: TenantContext,
+    waId: string,
+    notify?: (cleanWaId: string) => Promise<void>,
+  ): Promise<{ resumed: boolean }> {
     const cleanWaId = waId.replace(/^\+/, '').trim();
     this.memoryHandoff.delete(this.key(ctx.tenantId, cleanWaId));
     return this.prisma.withTenant(ctx, async (tx) => {
@@ -200,6 +227,13 @@ export class ConversationStateService {
         },
       });
       return { resumed: true };
+    }).then(async (res) => {
+      if (notify) {
+        await notify(cleanWaId).catch((err: unknown) =>
+          this.logger.warn(JSON.stringify({ event: 'wa.resume_notice_failed', error: err instanceof Error ? err.name : 'unknown' })),
+        );
+      }
+      return res;
     });
   }
 
@@ -251,7 +285,8 @@ export class ConversationStateService {
     waId: string,
     text: string,
     sender?: WhatsAppSender,
-  ): Promise<{ sent: boolean; messageId: string }> {
+    policy?: WaPolicyService,
+  ): Promise<{ sent: boolean; messageId: string; mode?: 'text' | 'template' }> {
     const cleanWaId = waId.replace(/^\+/, '').trim();
     const cleanText = text.trim();
     if (!cleanText) {
@@ -263,12 +298,34 @@ export class ConversationStateService {
     });
     let waMessageId = `staff-${generateUuidV7()}`;
     let sentViaMeta = false;
+    let mode: 'text' | 'template' = 'text';
     if (sender && tenant?.whatsappPhoneNumberId && process.env['WA_ACCESS_TOKEN']) {
-      waMessageId = await sender.sendText({
-        phoneNumberId: tenant.whatsappPhoneNumberId,
-        to: cleanWaId,
-        body: cleanText.slice(0, 4096),
-      });
+      const body = cleanText.slice(0, 4096);
+      if (policy) {
+        // W3: free text only inside the 24h window; otherwise the approved template.
+        try {
+          const res = await policy.sendWithWindow(sender, {
+            tenantId: ctx.tenantId,
+            phoneNumberId: tenant.whatsappPhoneNumberId,
+            to: cleanWaId,
+            body,
+            template: 'staff_reply',
+          });
+          waMessageId = res.id;
+          mode = res.mode;
+        } catch (err) {
+          if (err instanceof WhatsAppWindowClosedError) {
+            throw new DomainError(
+              'WA_WINDOW_CLOSED',
+              'Pasaron más de 24 horas desde el último mensaje del residente y no hay una plantilla aprobada configurada. Contáctalo por otro medio.',
+              409,
+            );
+          }
+          throw err;
+        }
+      } else {
+        waMessageId = await sender.sendText({ phoneNumberId: tenant.whatsappPhoneNumberId, to: cleanWaId, body });
+      }
       sentViaMeta = true;
     }
 
@@ -276,7 +333,7 @@ export class ConversationStateService {
       const msgId = generateUuidV7();
       await tx.$executeRaw`
         INSERT INTO wa_messages (id, tenant_id, wa_message_id, phone_number_id, from_wa_id, direction, message_type, body_text, raw_payload, received_at, processed_at)
-        VALUES (${msgId}::uuid, ${ctx.tenantId}::uuid, ${waMessageId}, ${tenant?.whatsappPhoneNumberId ?? 'dashboard'}, ${cleanWaId}, 'OUTBOUND', 'text', ${cleanText.slice(0, 4096)}, ${JSON.stringify({ source: 'staff_handoff', sentViaMeta })}::jsonb, now(), now())
+        VALUES (${msgId}::uuid, ${ctx.tenantId}::uuid, ${waMessageId}, ${tenant?.whatsappPhoneNumberId ?? 'dashboard'}, ${cleanWaId}, 'OUTBOUND', 'text', ${cleanText.slice(0, 4096)}, ${JSON.stringify({ source: 'staff_handoff', sentViaMeta, mode })}::jsonb, now(), now())
       `;
       await tx.auditLog.create({
         data: {
@@ -288,11 +345,11 @@ export class ConversationStateService {
           entity: 'WaMessage',
           entityId: msgId,
           channel: ctx.channel,
-          after: { waIdSuffix: cleanWaId.slice(-4), sentViaMeta },
+          after: { waIdSuffix: cleanWaId.slice(-4), sentViaMeta, mode },
         },
       });
     });
 
-    return { sent: sentViaMeta, messageId: waMessageId };
+    return { sent: sentViaMeta, messageId: waMessageId, mode };
   }
 }

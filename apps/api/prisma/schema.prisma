@@ -114,6 +114,7 @@ enum GatewayCommandStatus {
   PROCESSING
   ACKED
   FAILED
+  EXPIRED
 }
 
 enum AccessEventResult {
@@ -137,6 +138,9 @@ model Tenant {
   /// SHA-256 of the per-tenant Edge Gateway token (plaintext is shown once on rotation)
   gatewayTokenHash      String?   @unique @map("gateway_token_hash")
   gatewayTokenRotatedAt DateTime? @map("gateway_token_rotated_at") @db.Timestamptz
+  /// Último heartbeat del Edge Gateway y última alerta emitida por silencio (WS3-G11).
+  gatewayLastSeenAt     DateTime? @map("gateway_last_seen_at") @db.Timestamptz
+  gatewayAlertedAt      DateTime? @map("gateway_alerted_at") @db.Timestamptz
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -152,11 +156,14 @@ model Tenant {
   occupancies     Occupancy[]
   reservations    Reservation[]
   readers         Reader[]
+  visitorBlacklist VisitorBlacklist[]
   credentials     Credential[]
   gatewayCommands GatewayCommand[]
   accessEvents    AccessEvent[]
   waMessages      WaMessage[]
   waConversationStates WaConversationState[]
+  waUsageDaily         WaUsageDaily[]
+  waAiMetricsDaily     WaAiMetricsDaily[]
   manualChunks    TenantManualChunk[]
   documents       TenantDocument[]
   onboardingDrafts OnboardingDraft[]
@@ -287,6 +294,7 @@ model AuditLog {
 
   @@index([tenantId])
   @@index([tenantId, createdAt])
+  @@index([tenantId, entity, entityId])
   @@map("audit_logs")
 }
 
@@ -315,6 +323,24 @@ model TenantSettings {
   demoteOwnerWithLongTermTenant Boolean  @default(true) @map("demote_owner_with_long_term_tenant")
   /// Spec 013: Optional building-specific tone/greeting notes for WhatsApp bot (bounded, secondary to guardrails).
   botInstructions               String?  @map("bot_instructions")
+  /// WS2/F12: when true, a scheduled job posts the current month's monthly fees (idempotent).
+  autoGenerateMonthlyFees       Boolean  @default(false) @map("auto_generate_monthly_fees")
+  /// WS2/F1: cap (cents) for a manual ADJUSTMENT; SUPERADMIN is exempt.
+  manualAdjustmentMaxCents      Int      @default(50000) @map("manual_adjustment_max_cents")
+  /// WS2/F9: minutes before a pending payment proof raises a staff alert.
+  paymentReviewSlaMinutes       Int      @default(720) @map("payment_review_sla_minutes")
+  /// WS2/F9: minutes after which an IN_REVIEW reservation hold expires (null = never).
+  paymentReviewExpiryMinutes    Int?     @map("payment_review_expiry_minutes")
+  /// WS4/V3: minutes before `expectedAt` from which a visit pass is accepted.
+  visitEarlyEntryMinutes        Int      @default(60) @map("visit_early_entry_minutes")
+  /// WS4/V9: days after which closed visits are anonymised (0 = never).
+  visitRetentionDays            Int      @default(90) @map("visit_retention_days")
+  /// WS5/W6: minutes the bot stays paused after a human handoff.
+  waHandoffMinutes              Int      @default(120) @map("wa_handoff_minutes")
+  /// WS5/W4: max inbound messages per minute per resident before a fixed reply.
+  waRateLimitPerMinute          Int      @default(8) @map("wa_rate_limit_per_minute")
+  /// WS5/W4: daily LLM token cap (input+output) per resident.
+  waDailyTokenCap               Int      @default(60000) @map("wa_daily_token_cap")
   createdAt                     DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -421,6 +447,10 @@ model ParkingConfig {
   rounding                String   @default("CEIL_HOUR")
   /// Minutes before the free parking window ends at which the guard console raises an alert.
   alertMarginMinutes      Int      @default(15) @map("alert_margin_minutes")
+  /// WS4/V1: overtime is billed for at most this many hours unless an admin confirms the full charge.
+  maxBilledHours          Int      @default(24) @map("max_billed_hours")
+  /// WS4/V1: a visit still inside after this many hours is flagged "salida vencida" and alerts staff.
+  staleExitHours          Int      @default(12) @map("stale_exit_hours")
   createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt               DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -534,7 +564,22 @@ model Reservation {
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, startsAt, endsAt])
   @@index([tenantId, status, holdExpiresAt])
+  @@index([tenantId, status, startsAt])
+  @@index([tenantId, endsAt])
   @@map("reservations")
+}
+
+/// WS7/O5: rango por (reserva, área EXCLUSIVE) mantenido por triggers; su EXCLUDE gist impide el doble
+/// agendamiento aunque falle un lock. No se escribe desde la aplicación. (RLS)
+model ReservationAmenitySlot {
+  reservationId String                     @map("reservation_id") @db.Uuid
+  amenityId     String                     @map("amenity_id") @db.Uuid
+  tenantId      String                     @map("tenant_id") @db.Uuid
+  during        Unsupported("tstzrange")
+
+  @@id([reservationId, amenityId])
+  @@index([tenantId])
+  @@map("reservation_amenity_slots")
 }
 
 /// Join table linking a reservation to one or more amenities (combos) (RLS)
@@ -579,6 +624,8 @@ model LedgerEntry {
   description String
   reference   String?
   dueDate     DateTime?       @map("due_date") @db.Timestamptz
+  /// WS2/F11: origin of the entry (PROOF = approved proof, MANUAL = staff entry); null = legacy.
+  source      String?
   createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz
 
   @@index([tenantId, unitId])
@@ -636,9 +683,19 @@ model PaymentProof {
   rejectionReason String?            @map("rejection_reason")
   reviewedAt      DateTime?          @map("reviewed_at") @db.Timestamptz
   createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  /// WS2/F2: actor that registered the proof (staff id or person id); cannot approve it.
+  submittedBy     String?            @map("submitted_by")
+  /// WS2/F3: earliest non-rejected proof with same normalized reference, amount and day.
+  duplicateOfId   String?            @map("duplicate_of_id") @db.Uuid
+  /// WS2/F4: flags for the reviewer (RECIPIENT_MISMATCH, RECIPIENT_UNVERIFIED, POSSIBLE_DUPLICATE...).
+  reviewFlags     String[]           @default([]) @map("review_flags")
+  /// WS2/F10: set when approved against an expired/cancelled reservation.
+  paymentAnomaly  String?            @map("payment_anomaly")
 
   @@index([tenantId, status])
   @@index([tenantId, reference, amountCents])
+  @@index([tenantId, amountCents, transferDate])
+  @@index([tenantId, createdAt])
   @@map("payment_proofs")
 }
 
@@ -676,10 +733,39 @@ model Visit {
   overtimeCents  Int       @default(0) @map("overtime_cents")
   registeredBy   String    @map("registered_by")
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  /// WS4/V6: keyed HMAC of the national id (lookup against the visitor blacklist). Null for legacy rows.
+  nationalIdHash String?   @map("national_id_hash")
+  /// WS4/V5: cancelled visits cannot be checked in and their public pass shows no PII.
+  cancelledAt    DateTime? @map("cancelled_at") @db.Timestamptz
+  cancelledBy    String?   @map("cancelled_by")
+  cancelReason   String?   @map("cancel_reason")
+  /// WS4/V1: set once when the "exit overdue" alert fired (dedup).
+  exitOverdueAlertedAt DateTime? @map("exit_overdue_alerted_at") @db.Timestamptz
+  /// WS4/V9: personal data erased after the retention window.
+  anonymizedAt   DateTime? @map("anonymized_at") @db.Timestamptz
 
+  @@index([tenantId, nationalIdHash])
   @@index([tenantId, expectedAt])
   @@index([tenantId, parkingSpot, checkOutAt])
+  @@index([tenantId, checkInAt])
   @@map("visits")
+}
+
+/// WS4/V6: people who must not be admitted. Only a keyed hash and the masked id are stored (RLS).
+model VisitorBlacklist {
+  id             String   @id @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  nationalIdHash String   @map("national_id_hash")
+  nationalIdMask String   @map("national_id_mask")
+  reason         String
+  createdBy      String   @map("created_by")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, nationalIdHash])
+  @@index([tenantId])
+  @@map("visitor_blacklist")
 }
 
 /// Incident tickets with 48h duplicate detection (RLS)
@@ -735,6 +821,8 @@ model Reader {
   amenityIds String[]     @default([]) @map("amenity_ids") @db.Uuid
   status     ReaderStatus @default(UNKNOWN)
   lastSeenAt DateTime?    @map("last_seen_at") @db.Timestamptz
+  /// Lector de garita: el rol GUARD solo ve y abre estos lectores (WS3-G9).
+  isGuardhouse Boolean    @default(true) @map("is_guardhouse")
   createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz
   updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -789,6 +877,10 @@ model GatewayCommand {
   attempts       Int                  @default(0)
   lastError      String?              @map("last_error")
   ackedAt        DateTime?            @map("acked_at") @db.Timestamptz
+  /// Tras este instante el comando ya no se entrega (OPEN_DOOR: 45 s). WS3-G1.
+  expiresAt      DateTime?            @map("expires_at") @db.Timestamptz
+  /// Reintento con backoff: no se entrega antes de este instante. WS3-G2.
+  nextAttemptAt  DateTime?            @map("next_attempt_at") @db.Timestamptz
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz
   updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -812,12 +904,15 @@ model AccessEvent {
   result         AccessEventResult
   occurredAt     DateTime          @map("occurred_at") @db.Timestamptz
   rawPayload     Json?             @map("raw_payload")
+  /// Id del evento en el lector (serialNo ISAPI) o hash natural; clave de idempotencia. WS3-G5.
+  externalEventId String?          @map("external_event_id")
   createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   reader     Reader?     @relation(fields: [readerId], references: [id], onDelete: SetNull)
   credential Credential? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
 
+  @@unique([tenantId, readerId, externalEventId])
   @@index([tenantId, occurredAt])
   @@index([tenantId, readerId])
   @@map("access_events")
@@ -838,12 +933,62 @@ model WaMessage {
   messageTimestamp DateTime @map("message_timestamp") @db.Timestamptz
   receivedAt       DateTime @default(now()) @map("received_at") @db.Timestamptz
   processedAt      DateTime? @map("processed_at") @db.Timestamptz
+  /// WS5/W2: claim taken by a worker before sending to Meta (avoids duplicate replies).
+  processingAt     DateTime? @map("processing_at") @db.Timestamptz
+  /// WS5/W10: sent | delivered | read | failed, as reported by Meta status webhooks.
+  deliveryStatus   String?   @map("delivery_status")
+  deliveryStatusAt DateTime? @map("delivery_status_at") @db.Timestamptz
+  deliveryErrorCode Int?     @map("delivery_error_code")
+  deliveryError    String?   @map("delivery_error")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, waMessageId])
   @@index([tenantId, fromWaId, receivedAt])
+  @@index([tenantId, deliveryStatus])
   @@map("wa_messages")
+}
+
+/// WS5/W4: daily LLM token usage per resident WhatsApp id (RLS)
+model WaUsageDaily {
+  id           String   @id @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  waId         String   @map("wa_id")
+  day          DateTime @db.Date
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+  llmCalls     Int      @default(0) @map("llm_calls")
+  updatedAt    DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, waId, day])
+  @@index([tenantId])
+  @@map("wa_usage_daily")
+}
+
+/// WS6/A4: aggregated AI metrics per tenant/day/model. No PII, no message text.
+model WaAiMetricsDaily {
+  id             String   @id @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  day            DateTime @db.Date
+  model          String
+  turns          Int      @default(0)
+  llmCalls       Int      @default(0) @map("llm_calls")
+  inputTokens    BigInt   @default(0) @map("input_tokens")
+  outputTokens   BigInt   @default(0) @map("output_tokens")
+  costMicros     BigInt   @default(0) @map("cost_micros")
+  latencyMsTotal BigInt   @default(0) @map("latency_ms_total")
+  latencyMsMax   Int      @default(0) @map("latency_ms_max")
+  toolCalls      Int      @default(0) @map("tool_calls")
+  toolErrors     Int      @default(0) @map("tool_errors")
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, day, model])
+  @@index([tenantId])
+  @@map("wa_ai_metrics_daily")
 }
 
 /// Stored image of a payment proof (PoC storage; see P-22). Tenant-isolated by RLS.
@@ -981,4 +1126,14 @@ model TenantHoliday {
   @@unique([tenantId, date])
   @@index([tenantId])
   @@map("tenant_holidays")
+}
+
+/// Contadores de rate limit compartidos entre instancias (global, sin PII: la clave es IP/email hasheable por quien llama)
+model RateLimitBucket {
+  key     String   @id
+  count   Int      @default(0)
+  resetAt DateTime @map("reset_at") @db.Timestamptz
+
+  @@index([resetAt])
+  @@map("rate_limit_buckets")
 }

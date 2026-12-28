@@ -1,10 +1,12 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { DomainError, generateUuidV7, type TenantContext } from '@mouvai/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { assertPersonInTenant, assertTicketInTenant } from '../../common/prisma/tenant-refs.js';
 
 @Injectable()
 export class IncidentsService {
+  private readonly logger = new Logger(IncidentsService.name);
+
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   async list(ctx: TenantContext, status?: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'CLOSED') {
@@ -69,6 +71,27 @@ export class IncidentsService {
           after: { category: ticket.category, location: ticket.location, urgency: ticket.urgency },
         },
       });
+
+      // V10: an emergency must reach staff right away. Alert = dedicated audit entry + structured
+      // error log (wired to Cloud Logging alerts); no description in the log (may carry PII).
+      if (ticket.urgency === 'EMERGENCY') {
+        await tx.auditLog.create({
+          data: {
+            id: generateUuidV7(now.getTime()),
+            tenantId: ctx.tenantId,
+            actorType: ctx.actorType,
+            actorId: ctx.actorId,
+            action: 'EMERGENCY_ALERT',
+            entity: 'Ticket',
+            entityId: ticket.id,
+            channel: ctx.channel,
+            after: { location: ticket.location, category: ticket.category },
+          },
+        });
+        this.logger.error(
+          JSON.stringify({ event: 'incident.emergency', tenantId: ctx.tenantId, ticketId: ticket.id, channel: ctx.channel }),
+        );
+      }
 
       return { ticket, possibleDuplicates: similar };
     });

@@ -162,6 +162,58 @@ export class UpsertSettingsDto implements UpsertSettingsInput {
   @ValidateNested()
   @Type(() => CancellationPolicyDto)
   cancellationPolicy?: Record<string, unknown> | null;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
+  autoGenerateMonthlyFees?: boolean;
+
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(0)
+  manualAdjustmentMaxCents?: number;
+
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1)
+  paymentReviewSlaMinutes?: number;
+
+  /** WS5/W6: minutes the WhatsApp bot stays paused after a human handoff. */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1)
+  waHandoffMinutes?: number;
+
+  /** WS5/W4: max inbound WhatsApp messages per minute per resident. */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1)
+  waRateLimitPerMinute?: number;
+
+  /** WS5/W4: daily LLM token cap per resident. */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1000)
+  waDailyTokenCap?: number;
+
+  /** null = holds in review never expire. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  paymentReviewExpiryMinutes?: number | null;
+
+  /** Minutes before the expected time from which a visit pass is accepted (WS4/V3). */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(0)
+  @Max(1440)
+  visitEarlyEntryMinutes?: number;
+
+  /** Days after which closed visits are anonymised; 0 = never (WS4/V9). */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(0)
+  @Max(3650)
+  visitRetentionDays?: number;
 }
 
 export class UpsertUnitTypeDto {
@@ -338,4 +390,18 @@ export class UpsertParkingDto {
   @IsInt()
   @Min(0)
   alertMarginMinutes?: number;
+
+  /** Overtime is billed for at most this many hours unless an admin confirms the full charge (WS4/V1). */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  maxBilledHours?: number;
+
+  /** Hours inside after which a visit is flagged "salida vencida" (WS4/V1). */
+  @IsOptionalNotNull()
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  staleExitHours?: number;
 }

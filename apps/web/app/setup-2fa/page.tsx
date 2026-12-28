@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { ApiClientError, authApi } from '../../lib/api/auth';
+import { setStoredAccessToken } from '../../lib/api/session';
 
 export default function Setup2faPage() {
   const router = useRouter();
@@ -40,7 +41,7 @@ export default function Setup2faPage() {
     try {
       const res = await authApi.confirm2fa(setupToken, code);
       sessionStorage.removeItem('mouvai_setup_token');
-      sessionStorage.setItem('mouvai_access_token', res.accessToken);
+      setStoredAccessToken(res.accessToken);
       if (res.user.tenants[0]) {
         sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
       }

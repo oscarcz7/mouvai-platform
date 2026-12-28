@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { HabitatDrawer, HabitatToast } from '../../../components/habitat-ui';
 import { formatDateTimeInZone } from '../../../lib/zoned-time';
+import { useDashboard } from '../../../lib/dashboard-context';
 
 interface VisitVerifyResult {
   kind: 'VISIT';
@@ -26,6 +27,9 @@ interface VisitVerifyResult {
     | 'ALREADY_CHECKED_IN'
     | 'ALREADY_CHECKED_OUT'
     | 'EXPIRED'
+    | 'TOO_EARLY'
+    | 'CANCELLED'
+    | 'BLACKLISTED'
     | 'INVALID';
   message: string;
   visitId: string | null;
@@ -40,6 +44,7 @@ interface VisitVerifyResult {
   checkInAt: string | null;
   checkOutAt: string | null;
   checkInError?: string;
+  warning?: 'DUPLICATE_SCAN' | null;
 }
 
 interface ReservationVerifyResult {
@@ -59,6 +64,9 @@ interface ReservationVerifyResult {
   employeeNo: string | null;
   code: string | null;
   readers: Array<{ id: string; code: string; name: string; status: string }>;
+  warning?: 'OVER_CAPACITY' | null;
+  entriesCount?: number | null;
+  entriesLimit?: number | null;
 }
 
 export type QrVerifyResult = VisitVerifyResult | ReservationVerifyResult;
@@ -80,6 +88,8 @@ export function QrScannerDrawer({
   onRefreshBoard,
   onRegisterUndeclared,
 }: QrScannerDrawerProps) {
+  const { me } = useDashboard();
+  const isAdmin = me.role === 'ADMIN' || me.role === 'SUPERADMIN';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -132,10 +142,11 @@ export function QrScannerDrawer({
           await onRefreshBoard();
         }
       } catch (err) {
-        setActionNotice({
-          type: 'err',
-          text: err instanceof Error ? err.message : 'No se pudo validar el código QR.',
-        });
+        // V10: the camera was stopped before the request; leave an explicit retry instead of a
+        // permanent "Iniciando cámara…".
+        const detail = err instanceof Error ? err.message : 'No se pudo validar el código QR.';
+        setCameraError(`${detail} Revisa la conexión y reintenta.`);
+        setActionNotice({ type: 'err', text: detail });
       } finally {
         verifyingRef.current = false;
         setVerifying(false);
@@ -219,24 +230,36 @@ export function QrScannerDrawer({
     };
   }, [open, startCamera, stopCamera]);
 
+  useEffect(() => {
+    if (!open || result || !cameraError) return;
+    const onOnline = () => void startCamera();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [open, result, cameraError, startCamera]);
+
   async function handleManualSubmit(e: FormEvent) {
     e.preventDefault();
     if (!manualCode.trim()) return;
     await verifyCode(manualCode);
   }
 
-  async function handleVisitCheckIn(visitId: string) {
+  async function handleVisitCheckIn(
+    visitId: string,
+    extra: { skipParking?: boolean; overrideReason?: string } = {},
+  ) {
+    if (actionBusy) return;
     setActionBusy('checkin');
     setActionNotice(null);
     try {
       const updated = await apiFetch<{ parkingSpot?: number | null; checkInAt?: string | null }>(
         `/visits/${visitId}/check-in`,
-        { method: 'POST', body: {} },
+        { method: 'POST', body: extra },
       );
       setResult((prev) =>
         prev && prev.kind === 'VISIT'
           ? {
               ...prev,
+              valid: true,
               status: 'CHECKED_IN_NOW',
               message: updated.parkingSpot
                 ? `Entrada registrada · Puesto de parqueadero #${updated.parkingSpot} asignado.`
@@ -258,7 +281,14 @@ export function QrScannerDrawer({
     }
   }
 
+  async function handleEarlyOverride(visitId: string) {
+    const reason = window.prompt('Motivo de la autorización de ingreso (mínimo 5 caracteres):')?.trim();
+    if (!reason) return;
+    await handleVisitCheckIn(visitId, { overrideReason: reason });
+  }
+
   async function handleVisitCheckOut(visitId: string) {
+    if (actionBusy) return;
     setActionBusy('checkout');
     setActionNotice(null);
     try {
@@ -289,11 +319,33 @@ export function QrScannerDrawer({
     setActionBusy(`door:${readerId}`);
     setActionNotice(null);
     try {
-      await apiFetch(`/access/readers/${readerId}/open`, {
+      const cmd = await apiFetch<{ id: string }>(`/access/readers/${readerId}/open`, {
         method: 'POST',
         body: { reason: 'Validación QR en garita' },
       });
-      setActionNotice({ type: 'ok', text: `Orden de apertura enviada a ${readerName}.` });
+      // La orden caduca a los 45 s: se espera el resultado real del lector antes de confirmar.
+      setActionNotice({ type: 'ok', text: `Enviando orden de apertura a ${readerName}…` });
+      const deadline = Date.now() + 50_000;
+      let finalStatus = 'PENDING';
+      let lastError: string | null = null;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const st = await apiFetch<{ status: string; lastError: string | null }>(`/access/commands/${cmd.id}`);
+        finalStatus = st.status;
+        lastError = st.lastError;
+        if (st.status === 'ACKED' || st.status === 'FAILED' || st.status === 'EXPIRED') break;
+      }
+      if (finalStatus === 'ACKED') {
+        setActionNotice({ type: 'ok', text: `Puerta abierta: ${readerName}.` });
+      } else {
+        setActionNotice({
+          type: 'err',
+          text:
+            finalStatus === 'EXPIRED'
+              ? `La orden a ${readerName} venció sin ejecutarse (¿gateway sin conexión?). Reintenta o abre manualmente.`
+              : `No se confirmó la apertura de ${readerName}${lastError ? `: ${lastError}` : '.'}`,
+        });
+      }
     } catch (err) {
       setActionNotice({
         type: 'err',
@@ -419,6 +471,11 @@ export function QrScannerDrawer({
                     Ingreso: {formatDateTimeInZone(result.checkInAt, tenantTimezone)}
                   </div>
                 )}
+                {result.warning === 'DUPLICATE_SCAN' && (
+                  <div style={{ fontSize: '13px', color: '#b7544d', fontWeight: 700 }}>
+                    ADVERTENCIA: este pase ya fue utilizado. Verifica la identidad antes de permitir otro ingreso.
+                  </div>
+                )}
                 {result.checkInError && (
                   <div style={{ fontSize: '12.5px', color: '#b7544d', fontWeight: 600 }}>
                     Aviso: {result.checkInError}
@@ -471,6 +528,30 @@ export function QrScannerDrawer({
                   onClick={() => void handleVisitCheckIn(result.visitId!)}
                 >
                   <LogIn size={15} /> {actionBusy === 'checkin' ? 'Registrando…' : 'Registrar entrada'}
+                </button>
+              )}
+
+              {result.kind === 'VISIT' && result.visitId && result.checkInError && (
+                <button
+                  type="button"
+                  className="h-btn-outline"
+                  style={{ minHeight: '42px', flex: '1 1 auto' }}
+                  disabled={actionBusy !== null}
+                  onClick={() => void handleVisitCheckIn(result.visitId!, { skipParking: true })}
+                >
+                  <LogIn size={15} /> Ingresar sin parqueadero
+                </button>
+              )}
+
+              {result.kind === 'VISIT' && result.visitId && result.status === 'TOO_EARLY' && isAdmin && (
+                <button
+                  type="button"
+                  className="h-btn-outline"
+                  style={{ minHeight: '42px', flex: '1 1 auto' }}
+                  disabled={actionBusy !== null}
+                  onClick={() => void handleEarlyOverride(result.visitId!)}
+                >
+                  <LogIn size={15} /> Autorizar ingreso anticipado
                 </button>
               )}
 

@@ -84,7 +84,17 @@ export class AuthService {
 
   verifyAccessToken(token: string): JwtAccessPayload {
     try {
-      return jwt.verify(token, this.getJwtSecret()) as JwtAccessPayload;
+      const payload = jwt.verify(token, this.getJwtSecret(), {
+        algorithms: ['HS256'],
+      }) as JwtAccessPayload;
+      // Un token de acceso completo siempre va ligado a una sesión revocable.
+      if (payload.scope === 'full' && !payload.sid) {
+        throw new Error('missing sid');
+      }
+      if (payload.scope !== 'full' && payload.scope !== '2fa_setup') {
+        throw new Error('bad scope');
+      }
+      return payload;
     } catch {
       throw new DomainError('INVALID_TOKEN', 'Sesión inválida o expirada.', 401);
     }
@@ -602,7 +612,7 @@ export class AuthService {
   private signAccessToken(payload: JwtAccessPayload): string {
     const expiresIn =
       payload.scope === '2fa_setup' ? SETUP_2FA_TTL_SECONDS : ACCESS_TOKEN_TTL_SECONDS;
-    return jwt.sign(payload, this.getJwtSecret(), { expiresIn });
+    return jwt.sign(payload, this.getJwtSecret(), { expiresIn, algorithm: 'HS256' });
   }
 
   async recordAuthAudit(

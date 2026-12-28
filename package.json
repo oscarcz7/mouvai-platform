@@ -13,9 +13,12 @@
     "test": "turbo run test",
     "test:int": "turbo run test:int",
     "test:e2e": "turbo run test:e2e",
+    "ai:eval": "pnpm --filter @mouvai/api ai:eval",
     "db:migrate": "pnpm --filter @mouvai/api prisma migrate dev",
     "db:seed": "pnpm --filter @mouvai/api seed",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "smoke:e2e": "pnpm --filter @mouvai/api smoke:e2e --",
+    "demo:seed": "pnpm --filter @mouvai/api demo:seed --"
   },
   "devDependencies": {
     "prettier": "^3.3.0",

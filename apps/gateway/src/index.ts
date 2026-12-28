@@ -1,5 +1,6 @@
 import { ConfigError, loadConfig, type GatewayConfig } from './config.js';
-import { createApiClient, Gateway } from './gateway.js';
+import { FileEventStore } from './event-store.js';
+import { createApiClient, defaultDeviceFactory, Gateway } from './gateway.js';
 
 function main() {
   let config: GatewayConfig;
@@ -22,7 +23,13 @@ function main() {
   );
 
   // Outbound-only: non-overlapping poll ticks + independent heartbeat timer.
-  const gateway = new Gateway(config, createApiClient(config));
+  const gateway = new Gateway(
+    config,
+    createApiClient(config),
+    defaultDeviceFactory,
+    undefined,
+    config.stateFile ? new FileEventStore(config.stateFile) : undefined,
+  );
   gateway.start();
 
   let stopping = false;

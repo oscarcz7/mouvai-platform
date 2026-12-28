@@ -16,6 +16,8 @@ import {
   PUBLIC_KEY,
 } from '../decorators/roles.decorator.js';
 
+const ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
+
 interface AuthRequest {
   headers: Record<string, string | string[] | undefined>;
   cookies?: Record<string, string | undefined>;
@@ -92,10 +94,13 @@ export class AuthGuard implements CanActivate {
           message: 'Sesión cerrada por inactividad.',
         });
       }
-      await this.prisma.staffSession.update({
-        where: { id: session.id },
-        data: { lastActivityAt: new Date() },
-      });
+      // Evita una escritura por petición: se actualiza como máximo una vez por minuto.
+      if (Date.now() - session.lastActivityAt.getTime() >= ACTIVITY_TOUCH_INTERVAL_MS) {
+        await this.prisma.staffSession.update({
+          where: { id: session.id },
+          data: { lastActivityAt: new Date() },
+        });
+      }
     }
 
     const tenantIds = user.tenants.map((t) => t.tenantId);
@@ -140,6 +145,6 @@ export class AuthGuard implements CanActivate {
     if (raw && raw.startsWith('Bearer ')) {
       return raw.slice(7).trim();
     }
-    return req.cookies?.['mouvai_access'];
+    return undefined;
   }
 }

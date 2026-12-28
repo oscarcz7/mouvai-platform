@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Building2 } from 'lucide-react';
 import { PLATFORM_NAME } from '../../lib/brand';
 import { ApiClientError, authApi } from '../../lib/api/auth';
+import { setStoredAccessToken } from '../../lib/api/session';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -48,7 +49,7 @@ export default function LoginPage() {
       }
 
       if (res.accessToken && res.user) {
-        sessionStorage.setItem('mouvai_access_token', res.accessToken);
+        setStoredAccessToken(res.accessToken);
         if (res.user.tenants[0]) {
           sessionStorage.setItem('mouvai_tenant_id', res.user.tenants[0].id);
         }
