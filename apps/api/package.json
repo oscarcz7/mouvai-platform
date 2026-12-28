@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
-    "@nestjs/common": "^11.2.12",
+    "@nestjs/common": "^12.7.6",
     "@nestjs/core": "^11.2.12",
     "@nestjs/platform-express": "^11.2.12",
     "@mouvai/domain": "workspace:*",
