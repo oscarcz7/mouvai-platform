@@ -1,4 +1,4 @@
-﻿#Requires -RunAsAdministrator
+#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
   Instala mouvAI Edge Gateway como tarea de inicio automático en Windows (corre 24/7 como SYSTEM).
@@ -50,13 +50,14 @@ if (-not (Test-Path $envPath)) {
 }
 
 $envContent = Get-Content $envPath -Raw
+$envLines = Get-Content $envPath
 if ($envContent -match "CAMBIAR_POR_") {
   Write-Error "El archivo .env todavia tiene valores de ejemplo (CAMBIAR_POR_*). Editalo antes de instalar el servicio."
   exit 1
 }
 
 function Get-EnvValue([string]$name) {
-  $line = (Get-Content $envPath | Where-Object { $_ -match "^\s*$name=" } | Select-Object -Last 1)
+  $line = ($envLines | Where-Object { $_ -match "^\s*$name=" } | Select-Object -Last 1)
   if (-not $line) { return "" }
   return ($line -replace "^\s*$name=", "").Trim().Trim('"').Trim("'")
 }
@@ -83,8 +84,11 @@ if (-not (Test-Path $logsDir)) { New-Item -ItemType Directory -Path $logsDir | O
 
 # 3b. Permisos (SIDs para no depender del idioma de Windows):
 #   S-1-5-18 = SYSTEM, S-1-5-32-544 = Administradores, S-1-5-32-545 = Usuarios
-& icacls $InstallDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /C /Q | Out-Null
+#   Primero aplicamos (OI)(CI) SOLO a la carpeta raiz y luego /reset a los hijos para que
+#   hereden limpiamente (evita que /T + /inheritance:r + (OI)(CI) deje archivos sin ACL en Windows 10).
+& icacls $InstallDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "No se pudieron aplicar permisos a $InstallDir"; exit 1 }
+& icacls "$InstallDir\*" /reset /T /C /Q | Out-Null
 
 $secretFiles = @($envPath)
 $readersPath = Join-Path $InstallDir "readers.json"
@@ -92,8 +96,7 @@ if (Test-Path $readersPath) { $secretFiles += $readersPath }
 $customReaders = Get-EnvValue "GATEWAY_READERS_FILE"
 if ($customReaders -and (Test-Path $customReaders)) { $secretFiles += (Resolve-Path $customReaders).Path }
 foreach ($secret in ($secretFiles | Select-Object -Unique)) {
-  & icacls $secret /inheritance:r /grant:r "*S-1-5-18:(R)" "*S-1-5-32-544:(F)" /C /Q | Out-Null
-  & icacls $secret /remove:g "*S-1-5-32-545" "*S-1-5-11" "*S-1-1-0" /C /Q | Out-Null
+  & icacls $secret /inheritance:r /grant:r "*S-1-5-18:(R)" "*S-1-5-32-544:(F)" /Q | Out-Null
   if ($LASTEXITCODE -ne 0) { Write-Error "No se pudieron restringir permisos de $secret"; exit 1 }
   Write-Host "[OK] Permisos restringidos (SYSTEM lectura, Administradores): $secret" -ForegroundColor Green
 }
