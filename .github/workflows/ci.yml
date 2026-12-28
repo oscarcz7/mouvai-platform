@@ -29,7 +29,7 @@ jobs:
       DATABASE_URL: postgresql://mouvai_app:mouvai_app@localhost:5432/mouvai
       DATABASE_MIGRATION_URL: postgresql://mouvai_owner:mouvai_owner@localhost:5432/mouvai
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
